@@ -529,7 +529,9 @@ Deno.test("collect reads the club profile and stores one year", async () => {
       },
       context as never,
     );
-    const club = getWrittenResources().at(-1)!.data.club as {
+    const club = getWrittenResources().filter((r) =>
+      r.name.startsWith("wrapped-")
+    ).at(-1)!.data.club as {
       standing: { alltime: { rank: number; total: number } } | null;
     };
     assertEquals(club.standing?.alltime.rank, 10);
@@ -662,8 +664,16 @@ const busy: ClubProfile = {
             count: 50,
           }],
         },
-        { name: "behavior", total: 30, subcommands: [{ name: "run", count: 30 }] },
-        { name: "workflow", total: 90, subcommands: [{ name: "run", count: 80 }] },
+        {
+          name: "behavior",
+          total: 30,
+          subcommands: [{ name: "run", count: 30 }],
+        },
+        {
+          name: "workflow",
+          total: 90,
+          subcommands: [{ name: "run", count: 80 }],
+        },
       ],
     }],
   },
@@ -820,9 +830,13 @@ Deno.test({
       durationMs: 5,
     });
     const answers: Record<string, unknown> = {
-      [`behavior history ${main}`]: { results: [run("a", "db"), run("b", "db")] },
+      [`behavior history ${main}`]: {
+        results: [run("a", "db"), run("b", "db")],
+      },
       // "b" is the same run seen from a second repository.
-      [`behavior history ${other}`]: { results: [run("b", "db"), run("c", "api")] },
+      [`behavior history ${other}`]: {
+        results: [run("b", "db"), run("c", "api")],
+      },
       "workspace list": {
         workspaces: [
           { path: main, folder: "ok" },
@@ -865,7 +879,9 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d.
         { includeLocal: true, includeClub: false },
         context as never,
       );
-      const d = getWrittenResources().at(-1)!.data as unknown as WrappedData & {
+      const d = getWrittenResources().filter((r) =>
+        r.name.startsWith("wrapped-")
+      ).at(-1)!.data as unknown as WrappedData & {
         notes: string[];
       };
       // a, b, c: the shared run counts once.
@@ -899,4 +915,225 @@ Deno.test("a local count on the share image always says what it covers", () => {
   const html = renderPage(data(), opts);
   const share = html.slice(html.indexOf('id="share-data"'));
   assertStringIncludes(share, "Method runs, this repo");
+});
+
+/** A bare method context backed by maps, with a fake Swamp Club. */
+async function renderHarness() {
+  const server = Deno.serve({ port: 0, onListen: () => {} }, (req) => {
+    const path = new URL(req.url).pathname;
+    if (path.endsWith("/locate")) return Response.json(locate);
+    if (path.endsWith("/page")) return Response.json({ boards: {} });
+    const name = path.split("/").pop();
+    return Response.json({ ...profile, username: name });
+  });
+  const repoDir = await Deno.realPath(await Deno.makeTempDir());
+  const stored = new Map<string, Record<string, unknown>>();
+  const pages: string[] = [];
+  const context = {
+    globalArgs: {
+      clubUrl: `http://127.0.0.1:${server.addr.port}`,
+      timeZone: "UTC",
+      timeoutMs: 5000,
+    },
+    repoDir,
+    logger: { info: () => {}, warning: () => {} },
+    writeResource: (
+      _spec: string,
+      name: string,
+      data: Record<string, unknown>,
+    ) => {
+      stored.set(name, data);
+      return Promise.resolve({ name });
+    },
+    readResource: (name: string) => Promise.resolve(stored.get(name) ?? null),
+    createFileWriter: () => ({
+      writeText: (t: string) => {
+        pages.push(t);
+        return Promise.resolve({ name: "page" });
+      },
+    }),
+  };
+  const opts = () => stored.get("render-options-2026")!;
+  return {
+    stored,
+    pages,
+    repoDir,
+    opts,
+    collect: (username = "marsh", render?: boolean) =>
+      model.methods.collect.execute(
+        {
+          year: 2026,
+          username,
+          includeLocal: false,
+          includeClub: true,
+          render,
+        },
+        context as never,
+      ),
+    render: (args: Record<string, unknown>) =>
+      model.methods.render.execute({ year: 2026, ...args }, context as never),
+    file: (p: string) => Deno.readTextFile(`${repoDir}/${p}`),
+    close: async () => {
+      await server.shutdown();
+      await Deno.remove(repoDir, { recursive: true });
+    },
+  };
+}
+
+Deno.test("collect refreshes a rendered page with its last settings", async () => {
+  const h = await renderHarness();
+  try {
+    // Nothing rendered yet: collect stores the year and leaves the page alone.
+    await h.collect();
+    assertEquals(h.pages.length, 0);
+    await h.render({
+      redactNames: true,
+      narration: { cli: "Kept line" },
+      closingNote: "Kept note",
+      outputPath: "out/w.html",
+    });
+    // A plain collect now rebuilds the same file the same way.
+    await Deno.remove(`${h.repoDir}/out/w.html`);
+    await h.collect();
+    const again = await h.file("out/w.html");
+    assertStringIncludes(again, "Kept line");
+    assertStringIncludes(again, 'swamp-wrapped:redacted" content="true"');
+    // render=false collects only.
+    const n = h.pages.length;
+    await h.collect("marsh", false);
+    assertEquals(h.pages.length, n);
+    // Narration from before the numbers changed is dropped; redaction stays.
+    h.stored.set("render-options-2026", { ...h.opts(), statsEpoch: 1 });
+    await h.collect();
+    const fresh = await h.file("out/w.html");
+    assert(!fresh.includes("Kept line") && !fresh.includes("Kept note"));
+    assertEquals(h.opts().redactNames, true);
+    // An ordinary release bump keeps narration.
+    await h.render({ narration: { cli: "New line" } });
+    h.stored.set("render-options-2026", {
+      ...h.opts(),
+      renderedWith: "2026.01.01.1",
+    });
+    await h.collect();
+    assertStringIncludes(await h.file("out/w.html"), "New line");
+    // Empty values clear the note and the file path.
+    await h.render({ closingNote: "", outputPath: "" });
+    assertEquals(h.opts().closingNote, null);
+    assertEquals(h.opts().outputPath, null);
+  } finally {
+    await h.close();
+  }
+});
+
+Deno.test("redaction is only ever turned off on purpose", async () => {
+  const h = await renderHarness();
+  try {
+    await h.collect();
+    await h.render({ redactNames: true, outputPath: "share.html" });
+    // The workflow's routine run passes false with keepRedaction: stays on.
+    await h.render({
+      redactNames: false,
+      keepRedaction: true,
+      outputPath: "share.html",
+    });
+    assertEquals(h.opts().redactNames, true);
+    assertStringIncludes(await h.file("share.html"), 'content="true"');
+    // Turning it off on purpose does not reuse the shared file.
+    await h.render({ redactNames: false });
+    assertEquals(h.opts().redactNames, false);
+    assertEquals(h.opts().outputPath, null);
+    assertStringIncludes(await h.file("share.html"), 'content="true"');
+    // Before settings were remembered, the choice is read off the old page.
+    h.stored.delete("render-options-2026");
+    await h.render({
+      redactNames: false,
+      keepRedaction: true,
+      outputPath: "share.html",
+    });
+    assertEquals(h.opts().redactNames, true);
+    // A private look does not open the door either: the workflow's next run
+    // finds the shared file redacted and keeps it so.
+    await h.render({ redactNames: false });
+    await h.render({
+      redactNames: false,
+      keepRedaction: true,
+      outputPath: "share.html",
+    });
+    assertStringIncludes(await h.file("share.html"), 'content="true"');
+    // Unreadable settings fail instead of falling back to unredacted, and
+    // are replaced once the caller states the redaction choice.
+    h.stored.set("render-options-2026", { junk: true });
+    await assertRejects(() => h.render({}));
+    await h.render({ redactNames: true });
+    assertEquals(h.opts().redactNames, true);
+  } finally {
+    await h.close();
+  }
+});
+
+Deno.test("one person's settings never dress another's deck", async () => {
+  const h = await renderHarness();
+  try {
+    await h.collect("marsh");
+    await h.render({
+      redactNames: true,
+      narration: { cli: "About marsh" },
+      outputPath: "mine.html",
+    });
+    const mine = await h.file("mine.html");
+    // Collecting someone else touches neither my file nor my settings.
+    await h.collect("heron");
+    assertEquals(await h.file("mine.html"), mine);
+    assertEquals(h.opts().username, "marsh");
+    assertEquals(h.opts().outputPath, "mine.html");
+    assertEquals(h.opts().narration, { cli: "About marsh" });
+    // The same name in another case, or a deck with no name on it, is me.
+    await h.collect("MARSH");
+    assertStringIncludes(await h.file("mine.html"), "About marsh");
+    h.stored.set("wrapped-2026", {
+      ...h.stored.get("wrapped-2026")!,
+      username: null,
+      club: null,
+    });
+    await h.render({});
+    assertEquals(h.opts().username, "MARSH");
+    assertEquals(h.opts().narration, { cli: "About marsh" });
+    // A render that states settings for another name adopts it (a renamed
+    // account), starting from nothing of the old one's but redaction.
+    await h.collect("heron", false);
+    await h.render({ outputPath: "heron.html" });
+    assertEquals(h.opts().username, "heron");
+    assertEquals(h.opts().narration, {});
+    assertEquals(h.opts().redactNames, true);
+  } finally {
+    await h.close();
+  }
+});
+
+Deno.test("a remembered path that went bad is named, and stats still store", async () => {
+  const h = await renderHarness();
+  try {
+    await h.collect();
+    await h.render({ outputPath: "w.html" });
+    await Deno.remove(`${h.repoDir}/w.html`);
+    await Deno.mkdir(`${h.repoDir}/w.html`);
+    const err = await assertRejects(() => h.render({}));
+    assertStringIncludes((err as Error).message, "remembered outputPath");
+    // collect reports it and still stores the year.
+    h.stored.delete("wrapped-2026");
+    await h.collect();
+    assert(h.stored.has("wrapped-2026"));
+  } finally {
+    await h.close();
+  }
+});
+
+Deno.test("the upgrade chain ends at the model version", () => {
+  const last = model.upgrades[model.upgrades.length - 1];
+  assertEquals(last.toVersion, model.version);
+  const keep = { timeoutMs: 5 };
+  assertEquals(
+    (last.upgradeAttributes as (o: Record<string, unknown>) => unknown)(keep),
+    keep,
+  );
 });

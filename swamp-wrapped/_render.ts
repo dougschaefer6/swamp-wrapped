@@ -1199,6 +1199,9 @@ document.getElementById('next').addEventListener('click',()=>go(cur+1));
 const rp=document.getElementById('replay');if(rp)rp.addEventListener('click',()=>{paused=auto<=0;go(0)});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&!paused){paused=true;sync()}});
 const shareEl=document.getElementById('share-data');
+// Inside a Claude artifact the viewer blocks plain downloads and offers its
+// own save; it resolves later, or never, so the buttons work without it.
+let hostSave=null;try{if(window.claude&&typeof window.claude.use==='function')window.claude.use('downloads').then(n=>{hostSave=n||null},()=>{})}catch(e){}
 const drawShare=(W,H)=>{
 const D=JSON.parse(shareEl.textContent);const wide=W>H;
 const cv=document.createElement('canvas');cv.width=W;cv.height=H;const x=cv.getContext('2d');
@@ -1248,6 +1251,7 @@ try{await document.fonts.load('900 40px Orbitron');await document.fonts.load('60
 const cv=drawShare(wh[0],wh[1]);
 const blob=await new Promise(r=>cv.toBlob(r,'image/png'));if(!blob)throw new Error('no image');
 const name='swamp-wrapped-'+JSON.parse(shareEl.textContent).year+'-'+(wh[0]>wh[1]?'wide':'tall')+'.png';
+if(hostSave){try{await hostSave.save({filename:name,data:blob});return}catch(e){if(e&&e.code==='declined')return;throw e}}
 const file=new File([blob],name,{type:'image/png'});
 if(matchMedia('(pointer:coarse)').matches&&navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e&&e.name==='AbortError')return}}
 const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000)};
@@ -1292,6 +1296,9 @@ export function renderPage(d: WrappedData, o: RenderOptions): string {
 <title>${esc(title)}</title>
 <meta name="claude:search" content="A Swamp Wrapped year-in-review: a deck of neon, Swamp Club-styled full-screen story cards summarizing a year of swamp automation, with method and workflow run counts, top behaviors and workflows, busiest month and hour, streaks, CLI command favorites, published extensions and Swamp Club standing. Swipe, tap or use arrow keys to move between cards, in the style of a year-end recap.">
 <meta name="generator" content="@dougschaefer/swamp-wrapped">
+<meta name="swamp-wrapped:redacted" content="${
+    o.redactNames ? "true" : "false"
+  }">
 <style>${FONTS}${CSS}</style>
 </head>
 <body data-auto="${Math.max(0, Math.round(o.autoAdvanceSeconds))}">

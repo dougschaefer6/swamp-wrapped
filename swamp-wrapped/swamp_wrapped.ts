@@ -82,6 +82,40 @@ const StatsSchema = z.object({
   ),
 });
 
+/**
+ * Bumped when a release changes what the numbers mean. Narration written
+ * under an older value is dropped, since it may quote figures that changed;
+ * an ordinary release leaves narration alone.
+ */
+const STATS_EPOCH = 2;
+
+/** How the page was last rendered, so any later run can render it again. */
+const RenderOptionsSchema = z.object({
+  year: z.number().int(),
+  renderedWith: z.string().describe("Extension version that rendered it"),
+  statsEpoch: z.number().int().default(0),
+  username: z.string().nullable().default(null).describe(
+    "Whose deck it was, so one person's settings never dress another's",
+  ),
+  redactNames: z.boolean(),
+  narration: z.record(z.string(), z.string()),
+  closingNote: z.string().nullable(),
+  autoAdvanceSeconds: z.number(),
+  outputPath: z.string().nullable(),
+});
+type StoredRender = z.infer<typeof RenderOptionsSchema>;
+
+/** What a caller asked for; anything left out falls back to the last render. */
+interface RenderAsk {
+  redactNames?: boolean;
+  /** Redaction may be turned on but not off (what the workflow passes). */
+  keepRedaction?: boolean;
+  narration?: Record<string, string>;
+  closingNote?: string;
+  autoAdvanceSeconds?: number;
+  outputPath?: string;
+}
+
 interface Logger {
   info: (msg: string, props?: Record<string, unknown>) => void;
   warning: (msg: string, props?: Record<string, unknown>) => void;
@@ -326,6 +360,175 @@ async function fetchStanding(
   return standingFrom(locate, totals, new Date().toISOString());
 }
 
+/** The remembered render settings for a year, or null when none exist. */
+async function readRenderOptions(
+  context: Ctx,
+  year: number,
+  startOver = false,
+): Promise<StoredRender | null> {
+  if (!context.readResource) return null;
+  // A failed read is an error, not "no settings": treating it as none would
+  // quietly turn redaction off.
+  const raw = await context.readResource(`render-options-${year}`);
+  if (!raw) return null;
+  const parsed = RenderOptionsSchema.safeParse(raw);
+  if (!parsed.success) {
+    // Unreadable settings can only be replaced by a caller who states the
+    // redaction choice; guessing it would risk un-redacting.
+    if (startOver) return null;
+    throw new Error(
+      `Stored render settings for ${year} are unreadable; run render with redactNames set (true or false) to replace them`,
+    );
+  }
+  return parsed.data;
+}
+
+/** Does an existing page file look like it was rendered with redaction on? */
+async function looksRedacted(path: string): Promise<boolean> {
+  try {
+    const html = await Deno.readTextFile(path);
+    return html.includes('name="swamp-wrapped:redacted" content="true"') ||
+      /<b>(behavior|workflow) 1<\/b>/.test(html);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Render a year's page and remember how. Settings the caller leaves out come
+ * from the last render for the same person, so a plain re-run keeps
+ * redaction, the output path and the narration. Redaction is never lost by
+ * accident: with `keepRedaction` it can only be turned on, a page that was
+ * redacted before settings were remembered is recognized from the file, and
+ * turning it off on purpose does not reuse the remembered path.
+ */
+async function renderAndStore(
+  context: Ctx,
+  stats: WrappedData,
+  year: number,
+  ask: RenderAsk,
+): Promise<unknown[]> {
+  const stored = await readRenderOptions(
+    context,
+    year,
+    // A stated choice, not the workflow's defaulted one.
+    ask.redactNames !== undefined && !ask.keepRedaction,
+  );
+  const who = stats.club?.username || stats.username || null;
+  // Settings belong to one person's deck. A deck with no name on it (the
+  // profile was skipped) is taken to be the same person's; a different
+  // person's is rendered once without touching the remembered settings.
+  const differs = !!(stored?.username && who &&
+    stored.username.toLowerCase() !== who.toLowerCase());
+  const prev = differs ? null : stored;
+  // A refresh (nothing asked for) of someone else's deck leaves the
+  // remembered settings alone; a render with settings of its own adopts the
+  // new name, which is how a renamed or switched account moves over.
+  const other = differs &&
+    Object.values(ask).every((v) => v === undefined);
+  const sameEpoch = prev?.statsEpoch === STATS_EPOCH;
+  if (prev && !sameEpoch) {
+    const dropped = (ask.narration ? 0 : Object.keys(prev.narration).length) +
+      (ask.closingNote === undefined && prev.closingNote ? 1 : 0);
+    if (dropped) {
+      context.logger.info(
+        "Narration and closing note written under {old} were dropped because the numbers changed since; ask your agent to write them again",
+        { old: prev.renderedWith },
+      );
+    }
+  }
+  let outputPath = ask.outputPath ?? prev?.outputPath ?? null;
+  if (outputPath === "") outputPath = null;
+
+  // Was this year, or the file about to be replaced, redacted? The stored
+  // choice and the page on disk are both asked, so neither a missing record
+  // nor an earlier private look can let a routine run un-redact a file.
+  let wasRedacted = stored?.redactNames ?? false;
+  if (outputPath && (!stored || ask.keepRedaction)) {
+    const target = await safeOutputPath(context.repoDir, outputPath).catch(
+      () => null,
+    );
+    if (target && await looksRedacted(target)) wasRedacted = true;
+  }
+  const redactNames = ask.keepRedaction
+    ? (ask.redactNames ?? false) || wasRedacted
+    : ask.redactNames ?? wasRedacted;
+  if (wasRedacted && !redactNames && ask.outputPath === undefined) {
+    // Un-redacting on purpose must not land on the file that was shared.
+    if (outputPath) {
+      context.logger.info(
+        "Redaction turned off: the page was not written to {path}, where the redacted one is; pass outputPath to write it somewhere",
+        { path: outputPath },
+      );
+    }
+    outputPath = null;
+  }
+
+  const opts: StoredRender = {
+    year,
+    renderedWith: model.version,
+    statsEpoch: STATS_EPOCH,
+    username: who ?? prev?.username ?? null,
+    redactNames,
+    narration: ask.narration ?? (sameEpoch ? prev?.narration : null) ?? {},
+    closingNote: (ask.closingNote ??
+      (sameEpoch ? prev?.closingNote : null)) || null,
+    autoAdvanceSeconds: ask.autoAdvanceSeconds ?? prev?.autoAdvanceSeconds ??
+      7,
+    outputPath,
+  };
+  // Check the output path before anything is written.
+  let out: string | null = null;
+  if (opts.outputPath) {
+    try {
+      out = await safeOutputPath(context.repoDir, opts.outputPath);
+    } catch (e) {
+      throw new Error(
+        ask.outputPath !== undefined
+          ? (e as Error).message
+          : `The remembered outputPath ${opts.outputPath} can no longer be used (${
+            (e as Error).message
+          }); pass outputPath to replace it, or "" to clear it`,
+      );
+    }
+  }
+  const html = renderPage(stats, {
+    redactNames: opts.redactNames,
+    narration: opts.narration,
+    closingNote: opts.closingNote,
+    autoAdvanceSeconds: opts.autoAdvanceSeconds,
+  });
+  if (out) {
+    await Deno.mkdir(dirname(out), { recursive: true });
+    await Deno.writeTextFile(out, html);
+    context.logger.info("Swamp Wrapped {year} written to {out}", {
+      year,
+      out,
+    });
+  }
+  const pageHandle = await context.createFileWriter(
+    "page",
+    `swamp-wrapped-${year}`,
+  ).writeText(html);
+  if (other) {
+    context.logger.info(
+      "Rendered @{who}'s deck once; the settings remembered for @{mine} were left as they are",
+      { who, mine: stored?.username },
+    );
+    return [pageHandle];
+  }
+  const optsHandle = await context.writeResource(
+    "renderOptions",
+    `render-options-${year}`,
+    opts as unknown as Record<string, unknown>,
+  );
+  context.logger.info(
+    'Swamp Wrapped {year} rendered{redacted} as data swamp-wrapped-{year}; its path is data.latest(<behavior>, "swamp-wrapped-{year}").path',
+    { year, redacted: opts.redactNames ? " (names redacted)" : "" },
+  );
+  return [pageHandle, optsHandle];
+}
+
 /**
  * `@dougschaefer/swamp-wrapped` — a year in review for a swamp user, as a
  * deck of story cards in Swamp Club's neon style.
@@ -340,7 +543,7 @@ async function fetchStanding(
  */
 export const model = {
   type: "@dougschaefer/swamp-wrapped",
-  version: "2026.12.17.2",
+  version: "2026.12.17.3",
   upgrades: [
     {
       toVersion: "2026.12.17.2",
@@ -352,9 +555,21 @@ export const model = {
         extraRepoDirs: old.extraRepoDirs ?? [],
       }),
     },
+    {
+      toVersion: "2026.12.17.3",
+      description: "Version bump, no change to global arguments",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
+    renderOptions: {
+      description:
+        "How a year's page was last rendered (redaction, narration, closing note, output path), so a later run can render it again the same way",
+      schema: RenderOptionsSchema,
+      lifetime: "infinite",
+      garbageCollection: 5,
+    },
     stats: {
       description:
         "One year's aggregated swamp activity: local runs, repository inventory, Swamp Club profile and persona",
@@ -374,13 +589,16 @@ export const model = {
   methods: {
     collect: {
       description:
-        "Gather one year of swamp activity: method and workflow run history from this repository and, by default, every other repository registered on the machine (via the swamp CLI), counts of behaviors, workflows, extensions and vaults, and the public Swamp Club profile for the signed-in user; store the aggregates as stats",
+        "Gather one year of swamp activity: method and workflow run history from this repository and, by default, every other repository registered on the machine (via the swamp CLI), counts of behaviors, workflows, extensions and vaults, and the public Swamp Club profile for the signed-in user; store the aggregates as stats, then refresh a page that was rendered before, rewriting its file in the repository if one was written",
       arguments: z.object({
         year: z.number().int().min(0).max(2100).optional().describe(
           "Calendar year to wrap. Omit it, or pass 0, for the current year",
         ),
         username: z.string().regex(/^[A-Za-z0-9_.-]+$/).optional().describe(
           "Swamp Club username. Defaults to the signed-in user from `swamp auth whoami`",
+        ),
+        render: z.boolean().default(true).describe(
+          "Refresh the page once the year is collected, with the settings of its last render, so a re-run leaves an up-to-date page (and file, where one was written). Does nothing until the page has been rendered once",
         ),
         includeLocal: z.boolean().default(true).describe(
           "Read local run history: this repository's, and with allWorkspaces every other repository registered on this machine",
@@ -395,6 +613,7 @@ export const model = {
           username?: string;
           includeLocal: boolean;
           includeClub: boolean;
+          render?: boolean;
         },
         context: Ctx,
       ) => {
@@ -682,7 +901,29 @@ export const model = {
           `wrapped-${year}`,
           stats as unknown as Record<string, unknown>,
         );
-        return { dataHandles: [handle] };
+        const handles: unknown[] = [handle];
+        if (args.render ?? true) {
+          try {
+            // Only a page that was rendered before is refreshed; the first
+            // render is the person's to ask for, with their own settings.
+            if (await readRenderOptions(context, year)) {
+              handles.push(...await renderAndStore(context, stats, year, {}));
+            } else {
+              context.logger.info(
+                "Collected {year}. No page has been rendered with this release yet: run render (or the workflow) to build it",
+                { year },
+              );
+            }
+          } catch (e) {
+            // The year is stored either way. Logged at info: warnings are
+            // not shown by default.
+            context.logger.info(
+              "Collected {year}, but the page was NOT refreshed: {msg}",
+              { year, msg: (e as Error).message },
+            );
+          }
+        }
+        return { dataHandles: handles };
       },
     },
     render: {
@@ -692,71 +933,50 @@ export const model = {
         year: z.number().int().min(0).max(2100).optional().describe(
           "Year to render; collect must have run for it. Omit it, or pass 0, for the current year",
         ),
-        redactNames: z.boolean().default(false).describe(
-          "Replace behavior, workflow and method names with neutral labels, for a page you plan to share; types, CLI commands and published extensions stay visible",
+        keepRedaction: z.boolean().optional().describe(
+          "Treat redactNames as on-only: a year rendered with names redacted stays redacted even when redactNames is false. The bundled workflow passes this, so a routine run never un-redacts a page",
         ),
-        narration: z.record(z.string(), z.string().max(280)).default({})
+        redactNames: z.boolean().optional().describe(
+          "Replace behavior, workflow and method names with neutral labels, for a page you plan to share; types, CLI commands and published extensions stay visible. Left out, the last render's choice is kept (off the first time)",
+        ),
+        narration: z.record(z.string(), z.string().max(280)).optional()
           .describe(
-            "Card id to replacement closing line. Ids: intro, runs, top-type, top-behaviors, top-workflows, months, clock, streak, creators, cli, builder, lab, comeback, standing, rivals, climb, points, club, persona",
+            "Card id to replacement closing line. Ids: intro, runs, top-type, top-behaviors, top-workflows, months, clock, streak, creators, cli, builder, lab, comeback, standing, rivals, climb, points, club, persona. Left out, the last render's narration is kept unless an older release wrote it; pass {} to clear it",
           ),
         closingNote: z.string().max(600).optional().describe(
-          "A short note shown on the summary card",
+          "A short note shown on the summary card; left out, the last one is kept; pass an empty string to clear it",
         ),
-        autoAdvanceSeconds: z.number().min(0).max(60).default(7).describe(
-          "Seconds per card when playing; 0 starts paused with no autoplay",
+        autoAdvanceSeconds: z.number().min(0).max(60).optional().describe(
+          "Seconds per card when playing; 0 starts paused with no autoplay. Left out, the last render's value is kept (7 the first time)",
         ),
         outputPath: z.string().optional().describe(
-          "Also write the page to this .html path, relative to the repository and inside it (no absolute paths, no .., no symlinks), so it can be opened directly",
+          "Also write the page to this .html path, relative to the repository and inside it (no absolute paths, no .., no symlinks), so it can be opened directly. Left out, the last render's path is kept; pass an empty string to stop writing a file",
         ),
       }),
       execute: async (
-        args: {
-          year?: number;
-          redactNames: boolean;
-          narration: Record<string, string>;
-          closingNote?: string;
-          autoAdvanceSeconds: number;
-          outputPath?: string;
-        },
+        args: RenderAsk & { year?: number },
         context: Ctx,
       ) => {
         const tz = context.globalArgs.timeZone || defaultTimeZone();
         const year = args.year || currentYear(tz);
         context.logger.info("Rendering Swamp Wrapped {year}", { year });
-        // Check the output path before anything is written.
-        const out = args.outputPath
-          ? await safeOutputPath(context.repoDir, args.outputPath)
-          : null;
+        // A bad output path fails before the stored year is even read.
+        if (args.outputPath) {
+          await safeOutputPath(context.repoDir, args.outputPath);
+        }
         const stats = await context.readResource?.(`wrapped-${year}`);
         if (!stats) {
           throw new Error(
             `No stats for ${year}. Run collect first (with year ${year}).`,
           );
         }
-        const html = renderPage(stats as unknown as WrappedData, {
-          redactNames: args.redactNames,
-          narration: args.narration ?? {},
-          closingNote: args.closingNote ?? null,
-          autoAdvanceSeconds: args.autoAdvanceSeconds,
-        });
-        const writer = context.createFileWriter(
-          "page",
-          `swamp-wrapped-${year}`,
+        const handles = await renderAndStore(
+          context,
+          stats as unknown as WrappedData,
+          year,
+          args,
         );
-        const handle = await writer.writeText(html);
-        if (out) {
-          await Deno.mkdir(dirname(out), { recursive: true });
-          await Deno.writeTextFile(out, html);
-          context.logger.info("Swamp Wrapped {year} written to {out}", {
-            year,
-            out,
-          });
-        }
-        context.logger.info(
-          'Swamp Wrapped {year} rendered as data swamp-wrapped-{year}; its path is data.latest(<behavior>, "swamp-wrapped-{year}").path',
-          { year },
-        );
-        return { dataHandles: [handle] };
+        return { dataHandles: handles };
       },
     },
   },

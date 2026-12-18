@@ -132,19 +132,51 @@ still used, so the method fails only when neither could be read.
 swamp behavior run swamp-wrapped collect --input year=2026
 ```
 
+Once a year's page has been rendered, `collect` refreshes it when it finishes,
+with the settings of that last render, and rewrites the file if one was written;
+pass `render=false` to collect only. Before the first render it leaves the page
+alone.
+
+To bring a deck made with an earlier release up to date, run
+`swamp extension update @dougschaefer/swamp-wrapped` and then the workflow once.
+Earlier releases did not remember render settings, so that first run uses the
+workflow's inputs; the one thing it works out for itself is redaction, which it
+reads off the existing page file and keeps on. If your shared file is not
+`swamp-wrapped.html`, pass the same `outputPath` you used before, so the right
+file is checked.
+
 `render` turns a collected year into the page, stored as the `page` file named
 `swamp-wrapped-<year>`, and also written to `outputPath` when you give one.
 `outputPath` has to be a relative `.html` path that stays inside the repository
 and isn't a symlink, and it is checked before anything is written.
 
-| Argument             | Default   | Purpose                                                         |
-| -------------------- | --------- | --------------------------------------------------------------- |
-| `year`               | this year | Year to render; `collect` must have run for it                  |
-| `redactNames`        | `false`   | Replace behavior, workflow and method names with neutral labels |
-| `narration`          | `{}`      | Card id to a replacement closing line (up to 280 characters)    |
-| `closingNote`        | none      | A short note for the summary card                               |
-| `autoAdvanceSeconds` | `7`       | Seconds per card when playing; `0` starts paused                |
-| `outputPath`         | none      | Also write the page to this `.html` path inside the repository  |
+| Argument             | Default            | Purpose                                                         |
+| -------------------- | ------------------ | --------------------------------------------------------------- |
+| `year`               | this year          | Year to render; `collect` must have run for it                  |
+| `redactNames`        | last, else `false` | Replace behavior, workflow and method names with neutral labels |
+| `narration`          | last, else `{}`    | Card id to a replacement closing line (up to 280 characters)    |
+| `closingNote`        | last, else none    | A short note for the summary card                               |
+| `autoAdvanceSeconds` | last, else `7`     | Seconds per card when playing; `0` starts paused                |
+| `outputPath`         | last, else none    | Also write the page to this `.html` path inside the repository  |
+
+Whatever `render` is given is remembered per year and per person, as the
+`renderOptions` resource named `render-options-<year>`, and anything left out
+the next time is taken from there. Pass `narration={}`, `closingNote=""` or
+`outputPath=""` to clear one. Narration and the closing note are dropped when a
+release changes what the numbers mean, since they may quote figures that moved,
+and the run log says so.
+
+Settings stay with the person they were made for. Refreshing a deck collected
+for someone else leaves yours untouched; a `render` that states settings for a
+different name starts a new record under that name, which is also how a renamed
+account carries on.
+
+Redaction is only ever turned off on purpose. The workflow can turn it on but
+never off, so a routine run cannot replace a redacted page with an unredacted
+one. It checks both the remembered choice and the file it is about to replace.
+To undo it, run `render` with `redactNames=false`; that render does not reuse
+the remembered file path unless you pass `outputPath` again, so the file you
+shared is not overwritten by accident.
 
 Card ids for `narration` are `intro`, `runs`, `top-type`, `top-behaviors`,
 `top-workflows`, `months`, `clock`, `streak`, `creators`, `cli`, `builder`,

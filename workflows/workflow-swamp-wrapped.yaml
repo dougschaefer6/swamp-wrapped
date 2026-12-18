@@ -33,7 +33,9 @@ inputs:
       default: false
       description: >-
         Replace behavior, workflow and method names with neutral
-        labels, for a page you plan to share.
+        labels, for a page you plan to share. A year that was rendered
+        redacted stays redacted on later runs; to undo that, run the
+        render method with redactNames=false.
     autoAdvanceSeconds:
       type: number
       default: 7
@@ -63,6 +65,7 @@ jobs:
             year: ${{ inputs.year }}
             includeLocal: ${{ inputs.includeLocal }}
             includeClub: ${{ inputs.includeClub }}
+            render: false
         dependsOn: []
         weight: 0
       - name: render
@@ -76,6 +79,7 @@ jobs:
           inputs:
             year: ${{ inputs.year }}
             redactNames: ${{ inputs.redactNames }}
+            keepRedaction: true
             autoAdvanceSeconds: ${{ inputs.autoAdvanceSeconds }}
             outputPath: ${{ inputs.outputPath }}
         dependsOn:

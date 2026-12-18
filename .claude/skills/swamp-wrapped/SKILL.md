@@ -94,6 +94,14 @@ obsession, a night-owl streak, a big build month.
 
 ## 4. Write narration and re-render
 
+Render settings are remembered per year and person, so a later run keeps the
+narration, the redaction choice and the output path, and `collect` refreshes a
+page that was rendered before. Narration and the closing note are dropped when a
+release changes what the numbers mean (the run log says so): read the year again
+and write them fresh. Redaction never turns off by itself, and the workflow
+cannot turn it off; only `render` with `redactNames=false` does, and only do
+that when the person asks.
+
 Each card has a closing line that the `narration` argument can replace, keyed by
 card id: `intro`, `runs`, `top-type`, `top-behaviors`, `top-workflows`,
 `months`, `clock`, `streak`, `creators`, `cli`, `builder`, `lab`, `comeback`,
@@ -126,7 +134,9 @@ which is the safe thing to post. Tell the person where the file is
 (`outputPath`, relative to the repository) and that it opens in any browser: tap
 or swipe to advance, arrow keys on a keyboard, play to auto-advance. If the
 session can publish HTML pages (for example as a Claude artifact), offer to
-publish it; it is one self-contained file with its fonts embedded. Before
-publishing or sharing beyond the person, check whether behavior or workflow
-names reveal client or internal project names, and re-render with
+publish it; it is one self-contained file with its fonts embedded. For a Claude
+artifact, also declare the `downloads` capability on it, so the Save image
+buttons can hand the picture to the viewer; without it they do nothing there.
+Before publishing or sharing beyond the person, check whether behavior or
+workflow names reveal client or internal project names, and re-render with
 `redactNames=true` if they do.
