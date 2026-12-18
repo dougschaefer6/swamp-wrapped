@@ -1137,3 +1137,25 @@ Deno.test("the upgrade chain ends at the model version", () => {
     keep,
   );
 });
+
+Deno.test("the extensions card lists every extension its numbers cover", () => {
+  const body = buildCards(data(), opts).find((c) => c.id === "builder")!.body;
+  // Two extensions in the profile, one graded A.
+  assertStringIncludes(body, "Your top 2 alone");
+  assertStringIncludes(body, "@marsh/a");
+  assertStringIncludes(body, "@marsh/b");
+  assertStringIncludes(body, "1 of these 2 carries an A grade.");
+  const withGrades = (n: number, a: number) => {
+    const d = data();
+    d.club = {
+      ...d.club!,
+      gradeA: a,
+      topExtensions: d.club!.topExtensions.slice(0, n),
+    };
+    return buildCards(d, opts).find((c) => c.id === "builder")!.body;
+  };
+  assertStringIncludes(withGrades(1, 1), "It carries an A grade.");
+  assertStringIncludes(withGrades(2, 2), "Both carry an A grade.");
+  // A stored count larger than the list is clamped to it.
+  assertStringIncludes(withGrades(2, 8), "Both carry an A grade.");
+});

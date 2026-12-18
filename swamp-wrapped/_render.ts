@@ -240,6 +240,20 @@ function line(
   return `<p class="say">${esc(t && t.trim() ? t.trim() : fallback)}</p>`;
 }
 
+/** How many of the listed extensions carry an A grade, as a sentence. */
+function gradeLine(gradeA: number, listed: number): string | null {
+  // Never more than are listed, whatever an older stored count says.
+  const a = Math.min(gradeA, listed);
+  if (a <= 0) return null;
+  if (listed === 1) return "It carries an A grade.";
+  if (a === listed) {
+    return `${listed === 2 ? "Both" : `All ${num(listed)}`} carry an A grade.`;
+  }
+  return `${num(a)} of these ${num(listed)} carr${
+    a === 1 ? "ies" : "y"
+  } an A grade.`;
+}
+
 /** Build the ordered card list from whatever data is present. */
 export function buildCards(d: WrappedData, o: RenderOptions): Card[] {
   const r = new Redactor(o.redactNames);
@@ -644,13 +658,12 @@ ${
           ? `<p class="sub">Pulled ${num(C.topPulls)} times.</p>`
           : ""
       }
-${rankList(C.topExtensions.slice(0, 3), open, "extension", "pulls")}
+${rankList(C.topExtensions, open, "extension", "pulls")}
 ${
         line(
           "builder",
-          C.gradeA > 0
-            ? `${num(C.gradeA)} of the ones shown carry an A grade.`
-            : "Other people are running your code.",
+          gradeLine(C.gradeA, C.topExtensions.length) ??
+            "Other people are running your code.",
           o,
         )
       }`,
