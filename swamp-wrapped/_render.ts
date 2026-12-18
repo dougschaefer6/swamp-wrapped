@@ -1197,13 +1197,26 @@ const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 let cur=0,timer=null,start=0,paused=auto<=0,raf=0;
 prog.innerHTML=cards.map(()=>'<span><i></i></span>').join('');
 const bars=[...prog.children];
-const go=i=>{i=Math.max(0,Math.min(cards.length-1,i));track.scrollTo({left:i*track.clientWidth,behavior:reduce?'auto':'smooth'})};
+// Where card i starts, measured, not assumed: with fractional display
+// scaling a card is not a whole number of pixels wide.
+const pos=i=>cards[i].offsetLeft-cards[0].offsetLeft;
+const nearest=()=>{let b=0,d=Infinity;for(let i=0;i<cards.length;i++){const k=Math.abs(pos(i)-track.scrollLeft);if(k<d){d=k;b=i}}return b};
+const jump=i=>{track.style.scrollBehavior='auto';track.scrollLeft=pos(i);track.style.scrollBehavior=''};
+let fixes=0,fixCard=-1;
+const go=i=>{i=Math.max(0,Math.min(cards.length-1,i));fixes=0;track.scrollTo({left:pos(i),behavior:reduce?'auto':'smooth'})};
 const fmt=n=>Math.round(n).toLocaleString('en-US');
 const count=card=>{if(reduce)return;for(const el of card.querySelectorAll('[data-count]')){const to=Number(el.dataset.count);if(!(to>0))continue;const t0=performance.now();const step=t=>{const k=Math.min(1,(t-t0)/1100);el.textContent=fmt(to*(1-(1-k)**3));if(k<1)requestAnimationFrame(step)};requestAnimationFrame(step)}};
 const tick=()=>{cancelAnimationFrame(raf);const bar=bars[cur].firstChild;if(paused||!auto){bar.style.width='';return}const el=performance.now()-start;const k=Math.min(1,el/(auto*1000));bar.style.width=(k*100)+'%';if(k>=1){if(cur<cards.length-1)go(cur+1);else{paused=true;sync()}return}raf=requestAnimationFrame(tick)};
 const sync=()=>{bars.forEach((b,i)=>{b.classList.toggle('done',i<cur);b.firstChild.style.width=i<cur?'100%':''});playBtn.textContent=paused?'▶':'❚❚';playBtn.setAttribute('aria-label',paused?'Play':'Pause');start=performance.now();tick()};
-const onSettle=()=>{const i=Math.round(track.scrollLeft/track.clientWidth);if(i===cur&&cards[i].classList.contains('live'))return;cards[cur].classList.remove('live');cur=i;cards[cur].classList.add('live');document.getElementById('where').textContent='Card '+(cur+1)+' of '+cards.length+': '+cards[cur].getAttribute('aria-label');count(cards[cur]);sync()};
-let st=0;track.addEventListener('scroll',()=>{clearTimeout(st);st=setTimeout(onSettle,90)},{passive:true});
+// Scroll snapping should leave the track on a card. Where a browser lets it
+// rest between two (seen in Firefox on Linux), put it on the nearer one.
+// At most three tries per card, so a browser that pulls the track back does
+// not turn the correction into a jitter.
+const onSettle=()=>{if(touching)return;const i=nearest();if(Math.abs(track.scrollLeft-pos(i))>1){if(i!==fixCard){fixCard=i;fixes=0}if(fixes<3){fixes++;jump(i)}}else{fixes=0}if(i===cur&&cards[i].classList.contains('live'))return;cards[cur].classList.remove('live');cur=i;cards[cur].classList.add('live');document.getElementById('where').textContent='Card '+(cur+1)+' of '+cards.length+': '+cards[cur].getAttribute('aria-label');count(cards[cur]);sync()};
+let st=0,touching=false;const settleSoon=()=>{clearTimeout(st);st=setTimeout(onSettle,90)};
+track.addEventListener('scroll',settleSoon,{passive:true});
+track.addEventListener('touchstart',()=>{touching=true},{passive:true});
+for(const ev of ['touchend','touchcancel'])track.addEventListener(ev,e=>{touching=!!(e.touches&&e.touches.length);if(!touching){fixes=0;settleSoon()}},{passive:true});
 track.addEventListener('click',e=>{if(e.target.closest('a,button'))return;const r=track.getBoundingClientRect();go(e.clientX-r.left<r.width*.3?cur-1:cur+1)});
 addEventListener('keydown',e=>{if(e.target&&e.target.closest&&e.target.closest('button,a'))return;if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();go(cur+1)}else if(e.key==='ArrowLeft'){e.preventDefault();go(cur-1)}else if(e.key==='Home')go(0);else if(e.key==='End')go(cards.length-1)});
 playBtn.addEventListener('click',()=>{paused=!paused;if(!paused&&cur===cards.length-1)go(0);sync()});
@@ -1269,8 +1282,8 @@ const file=new File([blob],name,{type:'image/png'});
 if(matchMedia('(pointer:coarse)').matches&&navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e&&e.name==='AbortError')return}}
 const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000)};
 if(shareEl)for(const b of document.querySelectorAll('[data-save]'))b.addEventListener('click',()=>saveShare(b));
-const ro=new ResizeObserver(()=>{track.scrollLeft=cur*track.clientWidth});ro.observe(track);
-const deep=cards.findIndex(c=>'#'+c.id===location.hash);if(deep>0){cur=deep;track.style.scrollBehavior='auto';track.scrollLeft=deep*track.clientWidth;requestAnimationFrame(()=>{track.scrollLeft=deep*track.clientWidth;track.style.scrollBehavior=''})}
+const ro=new ResizeObserver(()=>jump(cur));ro.observe(track);
+const deep=cards.findIndex(c=>'#'+c.id===location.hash);if(deep>0){cur=deep;jump(deep);requestAnimationFrame(()=>jump(deep))}
 cards[cur].classList.add('live');document.getElementById('where').textContent='Card '+(cur+1)+' of '+cards.length;count(cards[cur]);sync();
 }`;
 

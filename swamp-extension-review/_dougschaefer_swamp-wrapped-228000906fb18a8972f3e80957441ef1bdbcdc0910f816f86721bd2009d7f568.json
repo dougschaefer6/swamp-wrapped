@@ -1,0 +1,82 @@
+{
+  "extension": "@dougschaefer/swamp-wrapped",
+  "version": "2026.12.17.5",
+  "reviewedAt": "2026-12-18T03:29:44Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). No secrets; renderOptions holds narration text, a username and a relative path."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). Render failure, nothing-rendered-yet, dropped narration, withheld path, other-person render and redaction state all logged at info."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). Unreadable render settings fail closed; replaced only by a render that states redactNames and is not the workflow's defaulted call."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "42 unit tests, unchanged. The scroll correction is page script and was checked in a real Chrome session: a forced 97px offset corrects, a simulated browser that pulls the track back stops after three tries, and navigation still lands. Not reproduced in Firefox on Linux, where the fault was reported; a Firefox test build would not start on this machine. The three-try cap was added after the reviewer's pass."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). Re-runs keep settings; a refresh for another person or a nameless deck leaves the remembered record and file alone."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). keepRedaction is on-only against both the stored choice and the target file; the artifact save path is feature-detected and was declared and exercised on a real artifact, though the save prompt itself was not clicked through."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). Test servers and temp dirs closed; no handles left open."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). README, SKILL, manifest, workflow and method descriptions match the behavior; leak scan clean."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). renderOptions schema matches written data; new fields carry defaults; stored data parsed before use."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). renderOptions infinite, garbageCollection 5; stats and page unchanged."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). narration={}, closingNote=\"\" and outputPath=\"\" clear; a render with settings under a new name starts a new record."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). outputPath validated before any write, including the remembered one."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). wrapped-<year>, swamp-wrapped-<year>, render-options-<year>; the per-year settings record is guarded by its stored username."
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). Carried over and disclosed: collect reads run history from every registered workspace by default and stores merged totals and top names in the primary repository's data. New: collect rewrites a previously written page file inside the repository."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "Unchanged from the 2026.12.17.4 review (the only code change is the page script's scrolling: measured card positions and a capped correction when the track rests between cards, reviewed independently with no blockers). No-op 2026.12.17.3 entry; model, manifest and last toVersion agree, asserted by a test."
+    }
+  ]
+}

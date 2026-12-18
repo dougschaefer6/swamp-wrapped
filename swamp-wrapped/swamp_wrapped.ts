@@ -543,7 +543,7 @@ async function renderAndStore(
  */
 export const model = {
   type: "@dougschaefer/swamp-wrapped",
-  version: "2026.12.17.4",
+  version: "2026.12.17.5",
   upgrades: [
     {
       toVersion: "2026.12.17.2",
@@ -562,6 +562,11 @@ export const model = {
     },
     {
       toVersion: "2026.12.17.4",
+      description: "Version bump, no change to global arguments",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.17.5",
       description: "Version bump, no change to global arguments",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
