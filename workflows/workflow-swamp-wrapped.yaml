@@ -1,0 +1,87 @@
+id: 10fe5081-b461-46cb-86f0-b45348ea569d
+name: "@dougschaefer/swamp-wrapped"
+description: >-
+  Build a Swamp Wrapped year in review: collect a year of method and workflow
+  runs from this repository plus the signed-in user's public Swamp Club
+  profile, then render it as a self-contained HTML story deck and write it to
+  outputPath. Needs a behavior of type @dougschaefer/swamp-wrapped (create it
+  once with `swamp behavior create @dougschaefer/swamp-wrapped swamp-wrapped`).
+tags: {}
+inputs:
+  properties:
+    behavior:
+      type: string
+      default: swamp-wrapped
+      description: Name of the @dougschaefer/swamp-wrapped behavior to run.
+    year:
+      type: integer
+      default: 0
+      minimum: 0
+      maximum: 2100
+      description: Calendar year to wrap; 0 means the current year.
+    includeLocal:
+      type: boolean
+      default: true
+      description: Read this repository's method and workflow run history.
+    includeClub:
+      type: boolean
+      default: true
+      description: Read the signed-in user's public Swamp Club profile.
+    redactNames:
+      type: boolean
+      default: false
+      description: >-
+        Replace behavior, workflow and method names with neutral
+        labels, for a page you plan to share.
+    autoAdvanceSeconds:
+      type: number
+      default: 7
+      minimum: 0
+      maximum: 60
+      description: Seconds per card when playing; 0 starts paused.
+    outputPath:
+      type: string
+      default: swamp-wrapped.html
+      pattern: "\\.html?$"
+      maxLength: 400
+      description: Where to write the page, relative to the repository.
+jobs:
+  - name: wrap
+    description: Collect the year, then render it.
+    steps:
+      - name: collect
+        description: >-
+          Read run history through the swamp CLI and the public Swamp Club
+          profile; store the aggregates as stats. Fails only when neither
+          source could be read.
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: collect
+          inputs:
+            year: ${{ inputs.year }}
+            includeLocal: ${{ inputs.includeLocal }}
+            includeClub: ${{ inputs.includeClub }}
+        dependsOn: []
+        weight: 0
+      - name: render
+        description: >-
+          Render the stored stats as the HTML story deck and write it to
+          outputPath. Skipped when collect failed.
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.behavior }}
+          methodName: render
+          inputs:
+            year: ${{ inputs.year }}
+            redactNames: ${{ inputs.redactNames }}
+            autoAdvanceSeconds: ${{ inputs.autoAdvanceSeconds }}
+            outputPath: ${{ inputs.outputPath }}
+        dependsOn:
+          - step: collect
+            condition:
+              type: succeeded
+        weight: 0
+    dependsOn: []
+    weight: 0
+version: 1

@@ -1,0 +1,194 @@
+# @dougschaefer/swamp-wrapped
+
+Your year in [swamp](https://github.com/swamp-club/swamp), told as a deck of
+neon full-screen story cards in the look of Swamp Club, with the black HUD grid,
+blocky display numbers and bracketed panels you know from the site. It reads
+your repository's method and workflow run history along with your public Swamp
+Club profile and leaderboard standing, and turns them into one self-contained
+HTML page that opens in any browser and makes no network requests of its own.
+The deck covers:
+
+- how many methods and workflows you ran, how often they succeeded, and how many
+  hours of work swamp did for you
+- your number one behavior type and collective, top five behaviors, the method
+  you had on repeat, and your top five workflows
+- your busiest month and day, your peak hour and favorite weekday
+- your longest run streak and your Swamp Club sign-in streak
+- the collectives whose behavior types you ran most, which is to say the
+  builders you rely on
+- your most-used CLI commands, from the Swamp Club event breakdown
+- the extensions you published and how often your top ones were pulled
+- the Lab issues you filed and how many of them shipped
+- your all-time, weekly and streak leaderboard ranks, how far into the top you
+  sit, and the members directly above and below you
+- your tier climb through the year, and any "first to reach a tier" badge
+- where your Swamp Club points came from: automation, extensions, Lab issues,
+  writing, badges and awards
+- your tier, the badges you earned this year (rare ones highlighted), your
+  collectives, showcases and Genesis pass deeds
+- the workflow that failed the most times in a row before it finally ran clean
+- a swamp persona that fits the year, such as The Night Heron, The Reed Smith or
+  The Lantern Bearer
+- a closing summary card made for a screenshot
+
+The numbers are only half of it. An agent can read the stored year and write
+personal narration for any card, and the bundled `swamp-wrapped` skill walks it
+through doing that without inventing anything the data doesn't show.
+
+I built this as a fan project, so it is not an official Swamp Club page, and it
+reads the same public profile and leaderboard endpoints the Swamp Club site uses
+for its own pages. Those endpoints are not yet documented (Lab #5891 proposes
+documenting the profile one), which means a change on the Swamp Club side can
+thin out a deck until the extension catches up. When a source can't be read,
+`collect` records why and carries on with what it has.
+
+## Installation
+
+```bash
+swamp extension pull @dougschaefer/swamp-wrapped
+```
+
+## Quick start
+
+```bash
+swamp behavior create @dougschaefer/swamp-wrapped swamp-wrapped
+swamp workflow run @dougschaefer/swamp-wrapped
+open swamp-wrapped.html
+```
+
+Tap or swipe to advance, use the arrow keys on a keyboard, or press play. Each
+card also has its own address, so `swamp-wrapped.html#rivals` opens straight to
+the rivals card.
+
+## Who it works for
+
+Anyone with swamp gets a deck, and how full it is depends on what can be read.
+Signed in to Swamp Club, `collect` wraps your own profile and your own run
+history. With `username` set to someone else, it wraps that public profile and
+leaves this repository's run history out, because those runs belong to whoever
+is signed in here and mixing them into another person's deck would put your
+behavior and workflow names under their name. If you are not signed in at all,
+`username` is taken at your word and local history is included. In a repository
+with no run history the local cards are simply left out, and a brand-new member
+still gets a short, sensible deck from the profile alone.
+
+## Setup
+
+Every global argument has a working default, so most people never set any of
+them; `timeZone` is the one worth checking, since it decides which day and hour
+each run lands on.
+
+| Global argument | Default                  | Purpose                                                       |
+| --------------- | ------------------------ | ------------------------------------------------------------- |
+| `clubUrl`       | `https://swamp-club.com` | Swamp Club site whose public profile and leaderboard are read |
+| `repoDir`       | the running repository   | Repository whose run history is summarized                    |
+| `swampBinary`   | the running swamp        | swamp CLI used to read history, then `swamp` on `PATH`        |
+| `timeZone`      | the machine's zone       | IANA zone for days and hours, e.g. `America/New_York`         |
+| `timeoutMs`     | `120000`                 | Timeout for each CLI call and each Swamp Club request         |
+
+## Methods
+
+`collect` gathers one calendar year. It runs `swamp behavior history search`,
+`swamp workflow history search` and the `list` commands for behaviors,
+workflows, extensions and vaults, all with `--json` against `repoDir`, asks
+`swamp auth whoami` who you are (unless `username` is given), and fetches your
+profile and leaderboard standing from Swamp Club. Only aggregates are stored, as
+the `stats` resource named `wrapped-<year>`, and neither raw run records nor the
+whole profile are kept; the profile's email field in particular never makes it
+into the stored year. Either source can be turned off with `includeLocal` or
+`includeClub`, and if one fails the reason goes into `notes` while the other is
+still used, so the method fails only when neither could be read.
+
+```bash
+swamp behavior run swamp-wrapped collect --input year=2026
+```
+
+`render` turns a collected year into the page, stored as the `page` file named
+`swamp-wrapped-<year>`, and also written to `outputPath` when you give one.
+`outputPath` has to be a relative `.html` path that stays inside the repository
+and isn't a symlink, and it is checked before anything is written.
+
+| Argument             | Default   | Purpose                                                         |
+| -------------------- | --------- | --------------------------------------------------------------- |
+| `year`               | this year | Year to render; `collect` must have run for it                  |
+| `redactNames`        | `false`   | Replace behavior, workflow and method names with neutral labels |
+| `narration`          | `{}`      | Card id to a replacement closing line (up to 280 characters)    |
+| `closingNote`        | none      | A short note for the summary card                               |
+| `autoAdvanceSeconds` | `7`       | Seconds per card when playing; `0` starts paused                |
+| `outputPath`         | none      | Also write the page to this `.html` path inside the repository  |
+
+Card ids for `narration` are `intro`, `runs`, `top-type`, `top-behaviors`,
+`top-workflows`, `months`, `clock`, `streak`, `creators`, `cli`, `builder`,
+`lab`, `comeback`, `standing`, `rivals`, `climb`, `points`, `club` and
+`persona`. Cards with nothing to show are left out rather than shown empty.
+
+```bash
+swamp behavior run swamp-wrapped render \
+  --input 'narration={"comeback":"Seven tries. Worth it."}' \
+  --input outputPath=swamp-wrapped.html
+```
+
+### Sharing it
+
+Behavior and workflow names often carry client or project names, so render with
+`redactNames=true` before you post a page anywhere. Behaviors, workflows and
+methods become "behavior 1", "workflow 2" and so on, while behavior types,
+collectives, CLI commands and published extensions stay visible, since those are
+already public or generic. The rivals and leaderboard cards name the members
+next to you, which is public leaderboard information, but it is worth a look
+before sharing all the same.
+
+## Workflow
+
+`@dougschaefer/swamp-wrapped` runs `collect` then `render` and writes
+`swamp-wrapped.html`, skipping `render` when `collect` fails. Its inputs are
+`behavior` (default `swamp-wrapped`), `year` (`0` for this year),
+`includeLocal`, `includeClub`, `redactNames`, `autoAdvanceSeconds` and
+`outputPath`.
+
+```bash
+swamp workflow run @dougschaefer/swamp-wrapped \
+  --input redactNames=true --input outputPath=out/wrapped-public.html
+```
+
+## Skill
+
+The bundled `swamp-wrapped` skill tells an agent how to run the workflow, read
+the stored year, write narration that only claims what the data shows, and
+re-render. Ask your agent for "my swamp wrapped".
+
+## What the numbers mean
+
+Each figure comes from one of two places, local run history or your Swamp Club
+profile, and the two have different limits that are worth knowing before you
+quote a number.
+
+- Run counts, durations, hours and days come from local run history, so they
+  cover only what this repository still holds. If history has been pruned, the
+  first card says "Since <date> you ran" instead of "This year you ran".
+  swamp-wrapped's own runs are left out.
+- Command counts, active days, streaks, points, badges and extension pulls come
+  from your public Swamp Club profile. Year-scoped points and events are the
+  difference between the year's last daily score entry and the last one before
+  it began. The profile lists only your top five extensions, so the pull figure
+  covers those five.
+- Leaderboard ranks and rivals describe the moment `collect` ran, so they appear
+  only on a wrap of the current year. Lab totals and points by source are
+  all-time figures, because the profile gives them no dates, and a wrap of a
+  past year still shows today's tier, score and streak.
+- When you are signed in, collectives you belong to (private ones included)
+  count as your own work rather than as a creator you rely on.
+- Days and hours use `timeZone`.
+
+## Development
+
+```bash
+~/.swamp/deno/deno check swamp-wrapped/swamp_wrapped.ts
+~/.swamp/deno/deno test -A swamp-wrapped/swamp_wrapped_test.ts
+```
+
+## License
+
+MIT. See [LICENSE.txt](LICENSE.txt). The rendered page embeds the Orbitron and
+Chakra Petch fonts, which are licensed under the SIL Open Font License 1.1; see
+[FONTS-OFL.txt](FONTS-OFL.txt).

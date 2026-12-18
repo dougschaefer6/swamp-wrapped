@@ -1,0 +1,640 @@
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "jsr:@std/assert@1.0.13";
+import { createModelTestContext } from "jsr:@swamp-club/swamp-testing@0.20261211.92";
+import { model, resolveSwamp, safeOutputPath } from "./swamp_wrapped.ts";
+import {
+  aggregateClub,
+  aggregateLocal,
+  type ClubProfile,
+  collectiveOf,
+  humanDuration,
+  type LocateAnswer,
+  longestStreak,
+  type MethodRun,
+  pickPersona,
+  standingFrom,
+  topPercent,
+  type WorkflowRun,
+} from "./_stats.ts";
+import { buildCards, esc, renderPage, type WrappedData } from "./_render.ts";
+
+const methodRuns: MethodRun[] = [
+  // 2025 run: ignored for 2026
+  m("old", "@acme/thing", "sync", "succeeded", "2025-12-31T23:00:00Z", 10),
+  m("db", "@acme/sql", "query", "succeeded", "2026-03-01T14:05:00Z", 1000),
+  m("db", "@acme/sql", "query", "succeeded", "2026-03-02T14:10:00Z", 1000),
+  m("db", "@acme/sql", "query", "failed", "2026-03-03T14:15:00Z", 500),
+  m("sh", "command/shell", "execute", "succeeded", "2026-03-03T02:00:00Z", 50),
+  m("vpc", "@swamp/aws/ec2", "sync", "succeeded", "2026-07-10T09:00:00Z", 200),
+];
+
+function m(
+  modelName: string,
+  type: string,
+  methodName: string,
+  status: string,
+  startedAt: string,
+  durationMs: number,
+): MethodRun {
+  return { modelName, type, methodName, status, startedAt, durationMs };
+}
+
+const workflowRuns: WorkflowRun[] = [
+  wf("deploy", "failed", "2026-04-01T10:00:00Z"),
+  wf("deploy", "failed", "2026-04-01T11:00:00Z"),
+  wf("deploy", "failed", "2026-04-01T12:00:00Z"),
+  wf("deploy", "succeeded", "2026-04-02T10:00:00Z", 90_000),
+  wf("nightly", "succeeded", "2026-04-03T03:00:00Z", 5_000, "schedule"),
+];
+
+function wf(
+  workflowName: string,
+  status: string,
+  startedAt: string,
+  duration = 1000,
+  triggerSource = "manual",
+): WorkflowRun {
+  return { workflowName, status, startedAt, duration, triggerSource };
+}
+
+const profile: ClubProfile = {
+  username: "marsh",
+  name: "Marsh Person",
+  memberSince: "March 2026",
+  canonicalScore: 5000,
+  signInStreak: 12,
+  extensionCount: 3,
+  tierData: { tierName: "Bog Keeper", ordinal: 12 },
+  stats: {
+    totalEvents: 1000,
+    activeDays: 40,
+    eventBreakdown: [{
+      name: "cli_invocation",
+      total: 1000,
+      commands: [
+        {
+          name: "extension",
+          total: 800,
+          subcommands: [{ name: "push", count: 500 }, {
+            name: "fmt",
+            count: 300,
+          }],
+        },
+        {
+          name: "data",
+          total: 200,
+          subcommands: [{ name: "get", count: 200 }],
+        },
+      ],
+    }],
+  },
+  // Newest first, as Swamp Club returns it; includes a dip and recovery.
+  scoreHistory: [
+    {
+      date: "2026-12-17",
+      totalScore: 5000,
+      totalEvents: 1000,
+      streak: 12,
+      tierName: "Bog Keeper",
+      tierOrdinal: 12,
+    },
+    {
+      date: "2026-06-01",
+      totalScore: 3000,
+      totalEvents: 600,
+      streak: 20,
+      tierName: "Murk Beast",
+      tierOrdinal: 10,
+    },
+    {
+      date: "2026-04-02",
+      totalScore: 1400,
+      totalEvents: 300,
+      streak: 2,
+      tierName: "Bog Gremlin",
+      tierOrdinal: 4,
+    },
+    {
+      date: "2026-04-01",
+      totalScore: 1500,
+      totalEvents: 290,
+      streak: 1,
+      tierName: "Marsh Skulker",
+      tierOrdinal: 5,
+    },
+    {
+      date: "2025-12-31",
+      totalScore: 1000,
+      totalEvents: 100,
+      streak: 3,
+      tierName: "Bog Gremlin",
+      tierOrdinal: 4,
+    },
+  ],
+  badges: [
+    { name: "Old", awardedAt: "2025-05-01T00:00:00Z" },
+    { name: "New <b>", description: "x", awardedAt: "2026-05-01T00:00:00Z" },
+    {
+      name: "First Bog Keeper",
+      awardedAt: "2026-12-01T00:00:00Z",
+      exclusive: true,
+    },
+  ],
+  scoreSources: { activity: 3000, extensions: 1500, issues: 500, awards: 0 },
+  collectives: [{ slug: "marsh", name: "Marsh Works", role: "owner" }],
+  labIssueTotal: 8,
+  labShippedCount: 6,
+  labIssues: [
+    { number: 42, title: "Fix <the> bog", type: "bug", status: "shipped" },
+  ],
+  extensions: [
+    { name: "@marsh/a", pullCount: 50, grade: "A" },
+    { name: "@marsh/b", pullCount: 10, grade: "B" },
+  ],
+  writings: [{
+    title: "Post",
+    url: "https://example.com",
+    verdict: "approved",
+  }],
+  genesisPass: {
+    currentTier: 9,
+    totalTiers: 15,
+    passXp: 3000,
+    hasPremium: true,
+    challenges: [{ done: true }, { done: true }, { done: false }],
+  },
+};
+
+Deno.test("aggregateLocal counts only the chosen year", () => {
+  const s = aggregateLocal(methodRuns, workflowRuns, 2026, "UTC");
+  assertEquals(s.methodRuns, 5);
+  assertEquals(s.methodSucceeded, 4);
+  assertEquals(s.methodFailed, 1);
+  assertEquals(s.computeMs, 2750);
+  assertEquals(s.workflowRuns, 5);
+  assertEquals(s.topBehaviors[0], {
+    name: "db",
+    count: 3,
+    detail: "@acme/sql",
+  });
+  assertEquals(s.topCollectives.map((c) => c.name).sort(), [
+    "@acme",
+    "@swamp",
+    "built-in",
+  ]);
+  assertEquals(s.byHour[14], 3);
+  assertEquals(s.byMonth[2].methodRuns, 4);
+  assertEquals(s.longestStreak.days, 3);
+  assertEquals(s.firstRun?.behavior, "db");
+  assertEquals(s.comeback, {
+    name: "deploy",
+    failures: 3,
+    recoveredAt: "2026-04-02T10:00:00Z",
+  });
+  assertEquals(s.longestWorkflowRun?.name, "deploy");
+  assertEquals(
+    s.triggerSources.find((t) => t.name === "schedule")?.count,
+    1,
+  );
+});
+
+Deno.test("aggregateLocal leaves out swamp-wrapped's own runs", () => {
+  const own: MethodRun = {
+    modelName: "swamp-wrapped",
+    type: "@dougschaefer/swamp-wrapped",
+    methodName: "collect",
+    status: "succeeded",
+    startedAt: "2026-05-01T10:00:00Z",
+  };
+  const ownWf: WorkflowRun = {
+    workflowName: "@dougschaefer/swamp-wrapped",
+    status: "succeeded",
+    startedAt: "2026-05-01T10:00:00Z",
+  };
+  const s = aggregateLocal([own], [ownWf], 2026, "UTC");
+  assertEquals(s.methodRuns, 0);
+  assertEquals(s.workflowRuns, 0);
+});
+
+Deno.test("aggregateLocal honors the time zone at a year boundary", () => {
+  // 23:00 UTC on Dec 31 2025 is already 2026 in Tokyo.
+  const tokyo = aggregateLocal(methodRuns, [], 2026, "Asia/Tokyo");
+  assertEquals(tokyo.methodRuns, 6);
+});
+
+Deno.test("longestStreak finds consecutive days", () => {
+  assertEquals(
+    longestStreak([
+      "2026-01-01",
+      "2026-01-02",
+      "2026-01-04",
+      "2026-01-05",
+      "2026-01-06",
+    ]),
+    { days: 3, start: "2026-01-04", end: "2026-01-06" },
+  );
+  assertEquals(longestStreak([]).days, 0);
+});
+
+Deno.test("collectiveOf labels built-in types", () => {
+  assertEquals(collectiveOf("@swamp/aws/ec2"), "@swamp");
+  assertEquals(collectiveOf("command/shell"), "built-in");
+});
+
+Deno.test("aggregateClub derives year deltas from score history", () => {
+  const c = aggregateClub(profile, 2026);
+  assertEquals(c.scoreGained, 4000);
+  assertEquals(c.eventsThisYear, 900);
+  assertEquals(c.bestStreak, 20);
+  assertEquals(c.topSubcommands[0], { name: "extension push", count: 500 });
+  assertEquals(c.badgesThisYear.map((b) => b.name), [
+    "New <b>",
+    "First Bog Keeper",
+  ]);
+  assertEquals(c.badgesThisYear[1].exclusive, true);
+  assertEquals(c.topPulls, 60);
+  assertEquals(c.gradeA, 1);
+  assertEquals(c.genesis, {
+    tier: 9,
+    totalTiers: 15,
+    xp: 3000,
+    deedsDone: 2,
+    deedsTotal: 3,
+    premium: true,
+  });
+});
+
+Deno.test("aggregateClub reads the tier climb, sources, lab and collectives", () => {
+  const c = aggregateClub(profile, 2026);
+  assertEquals(c.tierAtStart, "Bog Gremlin");
+  // The dip back to Bog Gremlin on Apr 2 is not a new step.
+  assertEquals(c.tierClimb.map((t) => `${t.date} ${t.tierName}`), [
+    "2026-04-01 Marsh Skulker",
+    "2026-06-01 Murk Beast",
+    "2026-12-17 Bog Keeper",
+  ]);
+  assertEquals(c.scoreSources, [
+    { name: "Automation", count: 3000 },
+    { name: "Extensions", count: 1500 },
+    { name: "Lab issues", count: 500 },
+  ]);
+  assertEquals(c.labFiled, 8);
+  assertEquals(c.labRecent[0].title, "Fix <the> bog");
+  assertEquals(c.collectives, [{
+    name: "Marsh Works",
+    slug: "marsh",
+    role: "owner",
+  }]);
+});
+
+const locate: LocateAnswer = {
+  boards: {
+    alltime: {
+      found: true,
+      rows: [
+        {
+          rank: 9,
+          username: "heron",
+          score: 6000,
+          tier: { tierName: "Mire Walker" },
+        },
+        { rank: 10, username: "marsh", score: 5000, isMatch: true },
+        { rank: 11, username: "newt", score: 4900 },
+      ],
+    },
+    streaks: {
+      found: true,
+      rows: [{ rank: 1, username: "marsh", streak: 12, isMatch: true }],
+    },
+    week: { found: false, rows: [] },
+  },
+};
+
+Deno.test("standingFrom finds the rank, board size and neighbours", () => {
+  const s = standingFrom(locate, { alltime: 1000, streaks: 50 }, "now");
+  assertEquals(s.alltime?.rank, 10);
+  assertEquals(s.alltime?.total, 1000);
+  assertEquals(s.alltime?.above?.username, "heron");
+  assertEquals(s.alltime?.below?.value, 4900);
+  assertEquals(s.streaks?.value, 12);
+  assertEquals(s.streaks?.above, null);
+  assertEquals(s.week, null);
+});
+
+Deno.test("topPercent reads small and large ranks", () => {
+  assertEquals(topPercent(20, 257_413), "Top 0.01%");
+  assertEquals(topPercent(500, 100_000), "Top 0.5%");
+  assertEquals(topPercent(30, 1000), "Top 3%");
+});
+
+Deno.test("standing, rivals and creators cards use the comparisons", () => {
+  const d = data();
+  d.club!.standing = standingFrom(locate, { alltime: 1000 }, "now");
+  const cards = buildCards(d, opts);
+  const rivals = cards.find((c) => c.id === "rivals")!.body;
+  assertStringIncludes(rivals, "@newt");
+  assertStringIncludes(rivals, "100 points apart");
+  assertStringIncludes(
+    cards.find((c) => c.id === "standing")!.body,
+    "Top 1%",
+  );
+  const creators = cards.find((c) => c.id === "creators")!.body;
+  assert(!creators.includes("built-in"));
+  // A collective the person belongs to is their own work, not a creator's.
+  const mine = buildCards({ ...d, ownCollectives: ["acme"] }, opts)
+    .find((c) => c.id === "creators")!.body;
+  assert(creators.includes("@acme"));
+  assert(!mine.includes("@acme"));
+});
+
+Deno.test("the page never carries the profile's email address", () => {
+  const withEmail = { ...profile, email: "someone@example.com" } as
+    & ClubProfile
+    & { email: string };
+  const club = aggregateClub(withEmail, 2026);
+  assertEquals(JSON.stringify(club).includes("someone@example.com"), false);
+  const d = { ...data(), club };
+  assertEquals(renderPage(d, opts).includes("someone@example.com"), false);
+});
+
+Deno.test("pickPersona names a prolific lab reporter", () => {
+  const club = aggregateClub(
+    { ...profile, extensionCount: 0, extensions: [], labShippedCount: 90 },
+    2026,
+  );
+  assertEquals(pickPersona(null, club).id, "lantern-bearer");
+});
+
+Deno.test("pickPersona favours a builder with a heavy extension share", () => {
+  const p = pickPersona(null, aggregateClub(profile, 2026));
+  assertEquals(p.id, "reed-smith");
+});
+
+Deno.test("pickPersona falls back when there is little signal", () => {
+  assertEquals(pickPersona(null, null).id, "marsh-wanderer");
+});
+
+Deno.test("humanDuration picks a readable unit", () => {
+  assertEquals(humanDuration(30_000), { value: "30", unit: "seconds" });
+  assertEquals(humanDuration(3 * 3_600_000), { value: "3.0", unit: "hours" });
+  assertEquals(humanDuration(5 * 86_400_000), { value: "5.0", unit: "days" });
+});
+
+function data(): WrappedData {
+  const local = aggregateLocal(methodRuns, workflowRuns, 2026, "UTC");
+  const club = aggregateClub(profile, 2026);
+  return {
+    year: 2026,
+    generatedAt: "2026-12-17T00:00:00Z",
+    timeZone: "UTC",
+    username: "marsh",
+    local,
+    inventory: null,
+    club,
+    persona: pickPersona(local, club),
+    notes: [],
+  };
+}
+
+const opts = {
+  redactNames: false,
+  narration: {},
+  closingNote: null,
+  autoAdvanceSeconds: 7,
+};
+
+Deno.test("renderPage escapes profile text and is one document", () => {
+  const html = renderPage(data(), {
+    ...opts,
+    closingNote: "<script>x</script>",
+  });
+  assert(html.startsWith("<!DOCTYPE html>"));
+  assertStringIncludes(html, "New &lt;b&gt;");
+  assertStringIncludes(html, "&lt;script&gt;x&lt;/script&gt;");
+  assert(!html.includes("New <b>"));
+  assertStringIncludes(html, "Fix &lt;the&gt; bog");
+  assertStringIncludes(html, 'data-auto="7"');
+});
+
+Deno.test("buildCards includes data-driven cards and narration", () => {
+  const cards = buildCards(data(), {
+    ...opts,
+    narration: { runs: "Custom line" },
+  });
+  const ids = cards.map((c) => c.id);
+  for (
+    const id of [
+      "intro",
+      "runs",
+      "top-behaviors",
+      "comeback",
+      "cli",
+      "builder",
+      "lab",
+      "climb",
+      "points",
+      "club",
+      "persona",
+      "summary",
+    ]
+  ) assert(ids.includes(id), `missing ${id}`);
+  assertStringIncludes(cards.find((c) => c.id === "runs")!.body, "Custom line");
+  assertStringIncludes(
+    cards.find((c) => c.id === "climb")!.body,
+    "first swamper ever to reach Bog Keeper",
+  );
+});
+
+Deno.test("a club-only year with no local history still renders", () => {
+  const club = aggregateClub(profile, 2026);
+  const d: WrappedData = {
+    ...data(),
+    local: null,
+    club,
+    persona: pickPersona(null, club),
+  };
+  const ids = buildCards(d, opts).map((c) => c.id);
+  assert(!ids.includes("runs"));
+  assert(ids.includes("cli") && ids.includes("summary"));
+});
+
+Deno.test("redactNames hides behavior and workflow names only", () => {
+  const html = renderPage(data(), { ...opts, redactNames: true });
+  assert(!html.includes(">db<"));
+  assert(!html.includes(">deploy<"));
+  assertStringIncludes(html, "behavior 1");
+  assertStringIncludes(html, "@marsh/a");
+  assertStringIncludes(html, "data get");
+});
+
+Deno.test("esc covers the five HTML metacharacters", () => {
+  assertEquals(
+    esc(`<a href="x">'&'</a>`),
+    "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;",
+  );
+});
+
+Deno.test("resolveSwamp prefers an explicit binary", () => {
+  assertEquals(resolveSwamp("/opt/swamp"), "/opt/swamp");
+  // Under plain Deno the exec path is deno, so PATH lookup is used.
+  assertEquals(resolveSwamp(), "swamp");
+});
+
+Deno.test("collect reads the club profile and stores one year", async () => {
+  const seen: string[] = [];
+  const server = Deno.serve({ port: 0, onListen: () => {} }, (req) => {
+    const path = new URL(req.url).pathname;
+    seen.push(path);
+    if (path.endsWith("/locate")) return Response.json(locate);
+    if (path.endsWith("/page")) {
+      return Response.json({ boards: { alltime: { total: 1000 } } });
+    }
+    return Response.json(profile);
+  });
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: {
+        clubUrl: `http://127.0.0.1:${server.addr.port}`,
+        timeZone: "UTC",
+        timeoutMs: 5000,
+      },
+    });
+    await model.methods.collect.execute(
+      { year: 2026, username: "marsh", includeLocal: false, includeClub: true },
+      context as never,
+    );
+    assertEquals(seen[0], "/api/v1/users/marsh");
+    const w = getWrittenResources()[0];
+    assertEquals(w.name, "wrapped-2026");
+    assertEquals((w.data.club as { username: string }).username, "marsh");
+    assertEquals(w.data.local, null);
+    assertEquals((w.data.persona as { id: string }).id, "reed-smith");
+    // The leaderboard only describes today, so only the current year asks.
+    const thisYear = new Date().getUTCFullYear();
+    await model.methods.collect.execute(
+      {
+        year: thisYear,
+        username: "marsh",
+        includeLocal: false,
+        includeClub: true,
+      },
+      context as never,
+    );
+    const club = getWrittenResources().at(-1)!.data.club as {
+      standing: { alltime: { rank: number; total: number } } | null;
+    };
+    assertEquals(club.standing?.alltime.rank, 10);
+    assertEquals(club.standing?.alltime.total, 1000);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("collect fails clearly when nothing can be read", async () => {
+  const server = Deno.serve(
+    { port: 0, onListen: () => {} },
+    () => new Response("nope", { status: 404 }),
+  );
+  try {
+    const { context } = createModelTestContext({
+      globalArgs: {
+        clubUrl: `http://127.0.0.1:${server.addr.port}`,
+        timeZone: "UTC",
+        timeoutMs: 5000,
+      },
+    });
+    await assertRejects(
+      () =>
+        model.methods.collect.execute(
+          {
+            year: 2026,
+            username: "ghost",
+            includeLocal: false,
+            includeClub: true,
+          },
+          context as never,
+        ),
+      Error,
+      "Nothing to wrap for 2026",
+    );
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("profile values of the wrong type never reach the page raw", () => {
+  const evil = '"><img src=x onerror=alert(1)>';
+  const bad = {
+    ...profile,
+    signInStreak: evil,
+    canonicalScore: evil,
+    scoreHistory: [
+      ...profile.scoreHistory!,
+      {
+        date: `2026-<img src=x onerror=alert(2)>`,
+        tierName: "Swamp Elder",
+        tierOrdinal: 14,
+      },
+    ],
+  } as unknown as ClubProfile;
+  const club = aggregateClub(bad, 2026);
+  assertEquals(club.signInStreak, null);
+  assertEquals(club.score, 5000);
+  const html = renderPage({ ...data(), club }, opts);
+  assert(!html.includes("<img"));
+  assert(!html.includes("onerror"));
+});
+
+Deno.test("safeOutputPath keeps the page inside the repository", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    assert(
+      (await safeOutputPath(root, "out/page.html")).endsWith("/out/page.html"),
+    );
+    for (const bad of ["../x.html", "/etc/x.html", "a/../../x.html", "x.txt"]) {
+      await assertRejects(() => safeOutputPath(root, bad));
+    }
+    await Deno.writeTextFile(`${root}/target.txt`, "keep");
+    await Deno.symlink(`${root}/target.txt`, `${root}/link.html`);
+    await assertRejects(() => safeOutputPath(root, "link.html"));
+    const outside = await Deno.makeTempDir();
+    await Deno.symlink(outside, `${root}/out-link`);
+    await assertRejects(() => safeOutputPath(root, "out-link/page.html"));
+    await Deno.remove(outside, { recursive: true });
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("render rejects a bad outputPath before writing anything", async () => {
+  const { context, getWrittenFiles } = createModelTestContext({
+    globalArgs: { timeZone: "UTC" },
+  }) as unknown as {
+    context: Record<string, unknown>;
+    getWrittenFiles?: () => unknown[];
+  };
+  await assertRejects(() =>
+    model.methods.render.execute(
+      {
+        year: 2026,
+        redactNames: false,
+        narration: {},
+        autoAdvanceSeconds: 7,
+        outputPath: "page.txt",
+      },
+      context as never,
+    )
+  );
+  assertEquals(getWrittenFiles?.().length ?? 0, 0);
+});
+
+Deno.test("the rendered page makes no network requests", () => {
+  const html = renderPage(data(), opts);
+  assert(!/https?:\/\/fonts\./.test(html));
+  assert(!/<link[^>]+href="http/.test(html));
+  assertStringIncludes(html, "data:font/woff2;base64,");
+});

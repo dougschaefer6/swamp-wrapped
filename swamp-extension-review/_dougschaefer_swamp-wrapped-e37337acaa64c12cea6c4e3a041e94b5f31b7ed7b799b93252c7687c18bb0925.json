@@ -1,0 +1,82 @@
+{
+  "extension": "@dougschaefer/swamp-wrapped",
+  "version": "2026.12.17.1",
+  "reviewedAt": "2026-12-18T00:46:53Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "No secrets; unauthenticated public GETs; whoami via CLI with no token read; email never stored or rendered (tested)."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "collect and render log on entry and completion; structured placeholders; nothing sensitive logged."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "outputPath checked before any write; one failed source goes to notes and the method fails only when nothing could be read. Accepted: HTTP errors report status only, no 429/Retry-After handling."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "27 tests: aggregation, time zones, tier climb, standing, wrong-typed profile values (XSS), outputPath containment incl. symlinked folders, bad path before write, offline page, email exclusion. Untested: local CLI path with a mocked Command."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Read-only and re-runnable; outputPath refuses symlinks, symlinked folders leading outside the repo, and non-files."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "Profile and leaderboard scalars type-checked and dates validated before storage or rendering; injection PoC neutralized."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Child processes killed by AbortSignal.timeout; error response bodies cancelled; no temp files."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "Manifest, README and SKILL describe the network calls correctly; fonts embedded (hex) with OFL text shipped; leak scan and private denylist audit clean; fixture names fictional."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "No passthrough; local/inventory/club typed as record<string, unknown> by design."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "stats and page have lifetime infinite and garbageCollection 10."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "Read-only collector and renderer; no external resource lifecycle."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "No mutating external operations; the local outputPath write is validated by safeOutputPath first."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "wrapped-<year> (stats) and swamp-wrapped-<year> (page), each written by one method."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "render reads stats back via context.readResource."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "Initial published version."
+    }
+  ]
+}
