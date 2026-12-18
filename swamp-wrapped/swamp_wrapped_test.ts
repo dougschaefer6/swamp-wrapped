@@ -5,7 +5,12 @@ import {
   assertStringIncludes,
 } from "jsr:@std/assert@1.0.13";
 import { createModelTestContext } from "jsr:@swamp-club/swamp-testing@0.20261211.92";
-import { model, resolveSwamp, safeOutputPath } from "./swamp_wrapped.ts";
+import {
+  model,
+  pickRepos,
+  resolveSwamp,
+  safeOutputPath,
+} from "./swamp_wrapped.ts";
 import {
   aggregateClub,
   aggregateLocal,
@@ -637,4 +642,261 @@ Deno.test("the rendered page makes no network requests", () => {
   assert(!/https?:\/\/fonts\./.test(html));
   assert(!/<link[^>]+href="http/.test(html));
   assertStringIncludes(html, "data:font/woff2;base64,");
+});
+
+const busy: ClubProfile = {
+  ...profile,
+  stats: {
+    totalEvents: 1000,
+    activeDays: 40,
+    firstSeen: "2026-03-01T00:00:00.000Z",
+    eventBreakdown: [{
+      name: "cli_invocation",
+      total: 1000,
+      commands: [
+        {
+          name: "model",
+          total: 700,
+          subcommands: [{ name: "method", count: 600 }, {
+            name: "method run",
+            count: 50,
+          }],
+        },
+        { name: "behavior", total: 30, subcommands: [{ name: "run", count: 30 }] },
+        { name: "workflow", total: 90, subcommands: [{ name: "run", count: 80 }] },
+      ],
+    }],
+  },
+};
+
+Deno.test("aggregateClub counts account-wide runs and monthly commands", () => {
+  const c = aggregateClub(busy, 2026);
+  // "model method" (600) and "model method run" (50) are one command seen at
+  // two depths, so the larger stands; behavior run adds 30.
+  assertEquals(c.methodInvocations, 630);
+  assertEquals(c.workflowInvocations, 80);
+  assertEquals(c.allTimeIsThisYear, true);
+  // History: 100 before the year, 290 by Apr 1, 300 by Apr 2, 600 by Jun 1,
+  // 1000 by Dec 17.
+  assertEquals(c.eventsByMonth[3], 200);
+  assertEquals(c.eventsByMonth[5], 300);
+  assertEquals(c.eventsByMonth[11], 400);
+  // Only Apr 2 follows the day before it; counts spanning a gap are no one
+  // day's.
+  assertEquals(c.busiestDay, { date: "2026-04-02", count: 10 });
+  // A member whose history predates the year: all-time is not this year.
+  assertEquals(aggregateClub(profile, 2026).allTimeIsThisYear, false);
+  // Nor is it once the account has been active after the year ended.
+  const later = {
+    ...busy,
+    scoreHistory: [
+      { date: "2027-01-05", totalScore: 6000, totalEvents: 1500 },
+      ...busy.scoreHistory!,
+    ],
+  };
+  assertEquals(aggregateClub(later, 2026).allTimeIsThisYear, false);
+});
+
+Deno.test("a history that starts mid-way or dips is not miscounted", () => {
+  const windowed = aggregateClub({
+    ...busy,
+    scoreHistory: [
+      { date: "2026-09-18", totalEvents: 8000 },
+      { date: "2026-09-19", totalEvents: 8100 },
+      { date: "2026-09-20", totalEvents: 8050 },
+      { date: "2026-09-21", totalEvents: 8100 },
+      { date: "2026-13-01", totalEvents: 9000 },
+    ],
+  }, 2026);
+  // The first entry is a baseline, not a day; the dip is not counted twice.
+  assertEquals(windowed.eventsByMonth[8], 100);
+  assertEquals(windowed.eventsByMonth.length, 12);
+  assertEquals(windowed.busiestDay, { date: "2026-09-19", count: 100 });
+});
+
+Deno.test("account-wide counts lead when local history is only a part", () => {
+  const club = aggregateClub(busy, 2026);
+  const cards = buildCards({ ...data(), club }, opts);
+  const runs = cards.find((c) => c.id === "runs")!.body;
+  assertStringIncludes(runs, "Across every repo and machine");
+  assertStringIncludes(runs, ">630<");
+  assertStringIncludes(runs, "history of this repo");
+  assertStringIncludes(
+    cards.find((c) => c.id === "top-behaviors")!.body,
+    "Top behaviors in this repo",
+  );
+  assertStringIncludes(
+    cards.find((c) => c.id === "months")!.body,
+    "by commands across every repo",
+  );
+  // Stats stored by the first release, without the new fields, still render.
+  const old = JSON.parse(JSON.stringify(data())) as WrappedData;
+  for (
+    const k of [
+      "methodInvocations",
+      "workflowInvocations",
+      "allTimeIsThisYear",
+      "eventsByMonth",
+      "busiestDay",
+    ]
+  ) delete (old.club as unknown as Record<string, unknown>)[k];
+  assert(buildCards(old, opts).some((c) => c.id === "runs"));
+  // With no local history at all, the profile still gives a runs card.
+  const only = buildCards({ ...data(), local: null, club }, opts);
+  assert(only.some((c) => c.id === "runs"));
+  // Several repositories are named as such.
+  const many = buildCards({ ...data(), repoCount: 3 }, opts);
+  assertStringIncludes(
+    many.find((c) => c.id === "top-behaviors")!.body,
+    "your 3 repos on this machine",
+  );
+  // Local history that accounts for the account's runs needs no label.
+  const local = data().local!;
+  const whole = {
+    ...club,
+    allTimeIsThisYear: true,
+    methodInvocations: local.methodRuns + 1,
+  };
+  assertStringIncludes(
+    buildCards({ ...data(), club: whole }, opts)
+      .find((c) => c.id === "top-behaviors")!.body,
+    "Your top behaviors",
+  );
+});
+
+Deno.test("aggregateLocal counts a run once when repositories overlap", () => {
+  const run: MethodRun = {
+    id: "r1",
+    modelName: "db",
+    type: "@acme/sql",
+    methodName: "query",
+    status: "succeeded",
+    startedAt: "2026-05-01T10:00:00Z",
+  };
+  assertEquals(aggregateLocal([run, run], [], 2026, "UTC").methodRuns, 1);
+});
+
+Deno.test("pickRepos takes live workspaces and skips temp folders", () => {
+  assertEquals(
+    pickRepos("/srv/repos/main", [
+      { path: "/srv/repos/main", folder: "ok" },
+      { path: "/srv/repos/other", folder: "ok" },
+      { path: "/srv/repos/gone", folder: "missing" },
+      { path: "/private/tmp/x/scratch", folder: "ok" },
+      { path: "/var/folders/ab/T/y", folder: "ok" },
+      { path: "C:\\Users\\a\\AppData\\Local\\Temp\\z", folder: "ok" },
+    ], ["/srv/repos/extra", "/srv/repos/other"]),
+    ["/srv/repos/main", "/srv/repos/other", "/srv/repos/extra"],
+  );
+  // The primary repository is always read, wherever it lives.
+  assertEquals(pickRepos("/tmp/here", [], []), ["/tmp/here"]);
+});
+
+Deno.test("the share data cannot break out of its script element", () => {
+  const d = data();
+  d.persona = { ...d.persona, name: "</script><img src=x onerror=1>" };
+  const html = renderPage(d, opts);
+  assert(!html.includes("</script><img"));
+  assertStringIncludes(html, 'data-save="1920x1080"');
+});
+
+Deno.test({
+  name: "collect merges several repositories, counting a shared run once",
+  ignore: Deno.build.os === "windows",
+  fn: async () => {
+    // Real path, since collect resolves each repository before reading it.
+    const dir = await Deno.realPath(await Deno.makeTempDir());
+    const main = `${dir}/main`;
+    const other = `${dir}/other`;
+    const broken = `${dir}/broken`;
+    for (const d of [main, other, broken]) await Deno.mkdir(d);
+    const run = (id: string, name: string) => ({
+      id,
+      modelName: name,
+      type: "@acme/sql",
+      methodName: "query",
+      status: "succeeded",
+      startedAt: `${new Date().getUTCFullYear()}-02-03T10:00:00Z`,
+      durationMs: 5,
+    });
+    const answers: Record<string, unknown> = {
+      [`behavior history ${main}`]: { results: [run("a", "db"), run("b", "db")] },
+      // "b" is the same run seen from a second repository.
+      [`behavior history ${other}`]: { results: [run("b", "db"), run("c", "api")] },
+      "workspace list": {
+        workspaces: [
+          { path: main, folder: "ok" },
+          { path: `${dir}/gone`, folder: "missing" },
+        ],
+      },
+    };
+    const bin = `${dir}/swamp`;
+    await Deno.writeTextFile(`${dir}/answers.json`, JSON.stringify(answers));
+    await Deno.writeTextFile(
+      bin,
+      `#!/bin/sh
+repo=""; prev=""
+for a in "$@"; do [ "$prev" = "--repo-dir" ] && repo="$a"; prev="$a"; done
+case "$1 $2" in
+  "workspace list") key="workspace list" ;;
+  "behavior history") key="behavior history $repo" ;;
+  *) echo '{"results":[]}'; exit 0 ;;
+esac
+case "$repo" in *broken) echo boom >&2; exit 3 ;; esac
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d.get(sys.argv[2], {"results": []})))' "${dir}/answers.json" "$key"
+`,
+    );
+    await Deno.chmod(bin, 0o755);
+    try {
+      const { context, getWrittenResources } = createModelTestContext({
+        globalArgs: {
+          clubUrl: "http://127.0.0.1:9",
+          repoDir: main,
+          swampBinary: bin,
+          timeZone: "UTC",
+          timeoutMs: 20000,
+          allWorkspaces: true,
+          // Named by hand: the test folders sit under the system temp
+          // directory, where registered workspaces are skipped.
+          extraRepoDirs: [other, broken],
+        },
+      });
+      await model.methods.collect.execute(
+        { includeLocal: true, includeClub: false },
+        context as never,
+      );
+      const d = getWrittenResources().at(-1)!.data as unknown as WrappedData & {
+        notes: string[];
+      };
+      // a, b, c: the shared run counts once.
+      assertEquals(d.local?.methodRuns, 3);
+      assertEquals(d.repoCount, 2);
+      assertEquals(d.coverage, null);
+      assert(d.notes.some((n) => n.includes("broken") && n.includes("boom")));
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test("the upgrade adds the new global arguments once", () => {
+  const up = model.upgrades[0].upgradeAttributes as (
+    old: Record<string, unknown>,
+  ) => Record<string, unknown>;
+  assertEquals(up({ timeoutMs: 5 }), {
+    timeoutMs: 5,
+    allWorkspaces: true,
+    extraRepoDirs: [],
+  });
+  assertEquals(
+    up({ allWorkspaces: false, extraRepoDirs: ["/srv/repos/x"] }),
+    { allWorkspaces: false, extraRepoDirs: ["/srv/repos/x"] },
+  );
+});
+
+Deno.test("a local count on the share image always says what it covers", () => {
+  // No account-wide figure for the year: the facts fall back to local counts.
+  const html = renderPage(data(), opts);
+  const share = html.slice(html.indexOf('id="share-data"'));
+  assertStringIncludes(share, "Method runs, this repo");
 });

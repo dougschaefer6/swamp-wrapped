@@ -6,6 +6,7 @@
 
 /** One method run, as `swamp behavior history search --json` lists it. */
 export interface MethodRun {
+  id?: string;
   modelName: string;
   type: string;
   methodName: string;
@@ -16,6 +17,9 @@ export interface MethodRun {
 
 /** One workflow run, as `swamp workflow history search --json` lists it. */
 export interface WorkflowRun {
+  runId?: string;
+  /** Which repository the run came from, when several are merged. */
+  repo?: number;
   workflowName: string;
   status: string;
   startedAt: string;
@@ -186,8 +190,13 @@ export function aggregateLocal(
   let mOk = 0, mFail = 0, computeMs = 0, mCount = 0;
   let first: { at: string; behavior: string; method: string } | null = null;
 
+  const seenRuns = new Set<string>();
   for (const r of methodRuns) {
     if (!r.startedAt || r.type === SELF) continue;
+    if (r.id) {
+      if (seenRuns.has(r.id)) continue;
+      seenRuns.add(r.id);
+    }
     const p = at(r.startedAt);
     if (p.year !== year) continue;
     mCount++;
@@ -213,6 +222,10 @@ export function aggregateLocal(
   const wfChrono: WorkflowRun[] = [];
   for (const r of workflowRuns) {
     if (r.workflowName === SELF) continue;
+    if (r.runId) {
+      if (seenRuns.has(r.runId)) continue;
+      seenRuns.add(r.runId);
+    }
     if (!r.startedAt) continue;
     const p = at(r.startedAt);
     if (p.year !== year) continue;
@@ -234,13 +247,16 @@ export function aggregateLocal(
   // The comeback: the workflow that failed the most times in a row before
   // it finally succeeded.
   wfChrono.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  // Keyed per repository: two repositories can each have a "deploy", and one
+  // failing must not pair with the other succeeding.
+  const wfKey = (r: WorkflowRun) => `${r.repo ?? 0}\u0000${r.workflowName}`;
   const streakFails = new Map<string, number>();
   let comeback: LocalStats["comeback"] = null;
   for (const r of wfChrono) {
     if (r.status === "failed") {
-      bump(streakFails, r.workflowName);
+      bump(streakFails, wfKey(r));
     } else if (r.status === "succeeded") {
-      const f = streakFails.get(r.workflowName) ?? 0;
+      const f = streakFails.get(wfKey(r)) ?? 0;
       if (f >= 2 && (!comeback || f > comeback.failures)) {
         comeback = {
           name: r.workflowName,
@@ -248,7 +264,7 @@ export function aggregateLocal(
           recoveredAt: r.startedAt,
         };
       }
-      streakFails.set(r.workflowName, 0);
+      streakFails.set(wfKey(r), 0);
     }
   }
 
@@ -398,6 +414,22 @@ export interface ClubStats {
     { number: number; title: string; type: string; status: string }
   >;
   collectives: Array<{ name: string; slug: string; role: string }>;
+  /**
+   * Method and workflow runs started from the CLI on every machine and
+   * repository the account has used, all time. Null when the profile has no
+   * command breakdown.
+   */
+  methodInvocations: number | null;
+  workflowInvocations: number | null;
+  /**
+   * True when the account's first recorded activity falls in the wrapped
+   * year, so its all-time counts are this year's counts.
+   */
+  allTimeIsThisYear: boolean;
+  /** Commands per calendar month of the year, from the daily history. */
+  eventsByMonth: number[];
+  /** The day with the most commands in the year. */
+  busiestDay: { date: string; count: number } | null;
   /** Where the person sits on the leaderboards; filled in by `collect`. */
   standing: Standing | null;
   /** Score by source, all time, largest first. */
@@ -620,6 +652,49 @@ export function aggregateClub(p: ClubProfile, year: number): ClubStats {
     }
   }
 
+  // Runs started from the CLI, whichever spelling of the command was used.
+  const sub = (cmd: string, name: string) => subs.get(`${cmd} ${name}`) ?? 0;
+  // Telemetry has recorded the same command at two depths ("model method" and
+  // "model method run"); take the larger of each pair so none counts twice.
+  const methodInvocations =
+    Math.max(sub("model", "method"), sub("model", "method run")) +
+    sub("behavior", "run") +
+    Math.max(sub("behavior", "method"), sub("behavior", "method run"));
+  const workflowInvocations = sub("workflow", "run");
+
+  // Daily command counts: the history is cumulative, so each day's count is
+  // its total less the previous entry's.
+  const asc = [...history].sort((a, b) => a.date.localeCompare(b.date));
+  const firstSeen = (strOrNull(p.stats?.firstSeen) ?? "").slice(0, 10);
+  const eventsByMonth = new Array<number>(12).fill(0);
+  let busiestDay: { date: string; count: number } | null = null;
+  let prevDate = "";
+  let prevTotal = 0;
+  for (const h of asc) {
+    const total = numOrNull(h.totalEvents);
+    if (total === null) continue;
+    // The first entry is a day's worth only when it is the account's first
+    // day; otherwise the history starts mid-way and its total is a baseline.
+    const known = prevDate !== "" || h.date === firstSeen;
+    const day = known ? Math.max(0, total - prevTotal) : 0;
+    const consecutive = prevDate === "" ||
+      Date.parse(h.date) - Date.parse(prevDate) === 86_400_000;
+    prevDate = h.date;
+    prevTotal = Math.max(total, prevTotal);
+    const month = Number(h.date.slice(5, 7));
+    if (!h.date.startsWith(yearStr) || month < 1 || month > 12) continue;
+    eventsByMonth[month - 1] += day;
+    // A count spanning a gap belongs to several days, so it is no one day's.
+    if (consecutive && known && (!busiestDay || day > busiestDay.count)) {
+      busiestDay = { date: h.date, count: day };
+    }
+  }
+  // All-time counts stand in for the year only when the account both began
+  // and was last active inside it.
+  const lastDate = asc[asc.length - 1]?.date ?? "";
+  const allTimeIsThisYear = firstSeen.startsWith(yearStr) &&
+    lastDate.startsWith(yearStr);
+
   const exts = p.extensions ?? [];
   const pulls = new Map<string, number>();
   for (const e of exts) pulls.set(e.name, numOrNull(e.pullCount) ?? 0);
@@ -693,6 +768,11 @@ export function aggregateClub(p: ClubProfile, year: number): ClubStats {
         role: c.role ?? "member",
       })),
     scoreSources: topN(sources, 8),
+    methodInvocations: methodInvocations || null,
+    workflowInvocations: workflowInvocations || null,
+    allTimeIsThisYear,
+    eventsByMonth,
+    busiestDay: busiestDay && busiestDay.count > 0 ? busiestDay : null,
     standing: null,
     tierClimb: climb,
     tierAtStart: start,

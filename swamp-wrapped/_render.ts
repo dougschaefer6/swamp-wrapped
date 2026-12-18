@@ -29,6 +29,14 @@ export interface WrappedData {
   generatedAt: string;
   timeZone: string;
   username: string | null;
+  /** How much of the account-wide run count local history explains. */
+  coverage?: {
+    localMethodRuns: number;
+    accountMethodRuns: number;
+    share: number;
+  } | null;
+  /** How many repositories the local history was read from. */
+  repoCount?: number;
   local: LocalStats | null;
   inventory: Inventory | null;
   club: ClubStats | null;
@@ -105,6 +113,17 @@ export function esc(v: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+/**
+ * JSON safe to place inside a script element: no character that could end
+ * the element or start markup survives unescaped.
+ */
+export function jsonForScript(v: unknown): string {
+  return JSON.stringify(v).replace(
+    /[<>&\u2028\u2029]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
 }
 
 /** A large number shortened for a tight spot: 19.6M, 950K. */
@@ -252,7 +271,54 @@ ${
 <p class="hint">▶ Tap, swipe or press → to begin</p>`,
   });
 
-  if (L && L.methodRuns > 0) {
+  // Run history is kept per repository, so local counts cover only the
+  // repositories that were read. When Swamp Club's account-wide count is
+  // available and larger, it leads and the local figure is named as a part.
+  const repoN = d.repoCount ?? 1;
+  const here = repoN > 1 ? `your ${repoN} repos on this machine` : "this repo";
+  // When local history accounts for nearly all the account's runs, it is the
+  // person's year and needs no scope label.
+  const covered = !!(C && L && C.allTimeIsThisYear && C.methodInvocations &&
+    Math.floor((L.methodRuns / C.methodInvocations) * 100) >= 80);
+  const scopeTag = repoN > 1 ? `${repoN} repos` : "this repo";
+  const scoped = (yours: string, bare: string) =>
+    covered ? yours : `${bare} in ${here}`;
+  const wide = C && C.allTimeIsThisYear && C.methodInvocations &&
+      C.methodInvocations > (L?.methodRuns ?? 0)
+    ? C.methodInvocations
+    : null;
+  if (wide && C) {
+    const t = L && L.methodRuns > 0 ? humanDuration(L.computeMs) : null;
+    cards.push({
+      id: "runs",
+      theme: "green",
+      label: "Method runs",
+      body: `<p class="kick">Across every repo and machine you ran</p>
+<p class="big" data-count="${countAttr(wide)}">${num(wide)}</p>
+<p class="unit">methods</p>
+${
+        C.workflowInvocations
+          ? `<p class="chip">${num(C.workflowInvocations)} workflow runs</p>`
+          : ""
+      }
+${
+        L && t
+          ? `<p class="sub">${
+            num(L.methodRuns)
+          } method runs are in the history of ${here}: ${
+            pct(L.methodSucceeded, L.methodRuns)
+          }% succeeded, ${t.value} ${t.unit} of work.</p>`
+          : ""
+      }
+${
+        line(
+          "runs",
+          "Counted by Swamp Club from the commands that started them.",
+          o,
+        )
+      }`,
+    });
+  } else if (L && L.methodRuns > 0) {
     const t = humanDuration(L.computeMs);
     cards.push({
       id: "runs",
@@ -261,8 +327,10 @@ ${
       body: `<p class="kick">${
         L.firstRun && isoDay(L.firstRun.at, d.timeZone) &&
           !isoDay(L.firstRun.at, d.timeZone).startsWith("January")
-          ? `Since ${isoDay(L.firstRun.at, d.timeZone)} you ran`
-          : "This year you ran"
+          ? `Since ${isoDay(L.firstRun.at, d.timeZone)}${
+            covered ? "" : `, in ${here},`
+          } you ran`
+          : `This year${covered ? "" : `, in ${here},`} you ran`
       }</p>
 <p class="big" data-count="${countAttr(L.methodRuns)}">${num(L.methodRuns)}</p>
 <p class="unit">methods</p>
@@ -275,14 +343,18 @@ ${
         )
       }`,
     });
+  }
 
+  if (L && L.methodRuns > 0) {
     const top = L.topTypes[0];
     if (top) {
       cards.push({
         id: "top-type",
         theme: "violet",
         label: "Top type",
-        body: `<p class="kick">Your number one type</p>
+        body: `<p class="kick">${
+          scoped("Your number one type", "Number one type")
+        }</p>
 <p class="name">${esc(top.name)}</p>
 <p class="chip">${num(top.count)} runs</p>
 ${
@@ -310,7 +382,9 @@ ${
       id: "top-behaviors",
       theme: "orange",
       label: "Top behaviors",
-      body: `<p class="kick">Your top behaviors</p>
+      body: `<p class="kick">${
+        scoped("Your top behaviors", "Top behaviors")
+      }</p>
 ${rankList(L.topBehaviors, r, "behavior", "runs")}
 ${
         L.topMethods[0]
@@ -333,7 +407,9 @@ ${
       id: "top-workflows",
       theme: "sky",
       label: "Top workflows",
-      body: `<p class="kick">${num(L.workflowRuns)} workflow runs. The hits:</p>
+      body: `<p class="kick">${num(L.workflowRuns)} workflow runs${
+        covered ? "" : ` in ${here}`
+      }. The hits:</p>
 ${rankList(L.topWorkflows, r, "workflow", "runs")}
 ${
         line(
@@ -351,17 +427,32 @@ ${
     });
   }
 
-  if (L && L.methodRuns + L.workflowRuns > 0) {
-    const totals = L.byMonth.map((m) => m.methodRuns + m.workflowRuns);
+  // Months: the account-wide command history when Swamp Club has it, since
+  // one repository's history can miss most of a year.
+  const clubMonths = C && C.eventsByMonth?.some((v) => v > 0)
+    ? C.eventsByMonth
+    : null;
+  const localMonths = L && L.methodRuns + L.workflowRuns > 0
+    ? L.byMonth.map((m) => m.methodRuns + m.workflowRuns)
+    : null;
+  const totals = clubMonths ?? localMonths;
+  if (totals) {
     const max = Math.max(...totals, 1);
     const peak = totals.indexOf(max);
+    const big = clubMonths ? C?.busiestDay : L?.busiestDay;
     cards.push({
       id: "months",
       theme: "amber",
       label: "Busiest month",
-      body: `<p class="kick">Your busiest month</p>
+      body: `<p class="kick">${
+        clubMonths
+          ? "Your busiest month, by commands across every repo"
+          : `Busiest month in ${here}`
+      }</p>
 <p class="name">${MONTHS[peak]}</p>
-<div class="bars" role="img" aria-label="Runs per month">${
+<div class="bars" role="img" aria-label="${
+        clubMonths ? "Commands per month" : "Runs per month"
+      }">${
         totals.map((v, i) =>
           `<div class="bar${i === peak ? " on" : ""}"><i style="height:${
             Math.max(2, Math.round((v / max) * 100))
@@ -371,16 +462,18 @@ ${
 ${
         line(
           "months",
-          L.busiestDay
-            ? `Your single biggest day was ${dayLabel(L.busiestDay.date)}: ${
-              num(L.busiestDay.count)
-            } runs.`
+          big && dayLabel(big.date)
+            ? `Your single biggest day was ${dayLabel(big.date)}: ${
+              num(big.count)
+            } ${clubMonths ? "commands" : "runs"}.`
             : "",
           o,
         )
       }`,
     });
+  }
 
+  if (L && L.methodRuns + L.workflowRuns > 0) {
     const h = L.byHour;
     const hmax = Math.max(...h, 1);
     const peakH = h.indexOf(hmax);
@@ -398,7 +491,7 @@ ${
       id: "clock",
       theme: "cyan",
       label: "When you swamp",
-      body: `<p class="kick">Your peak hour</p>
+      body: `<p class="kick">${scoped("Your peak hour", "Peak hour")}</p>
 <p class="name">${hourLabel(peakH)}</p>
 <div class="bars hours" role="img" aria-label="Method runs by hour of day">${
         h.map((v, i) =>
@@ -421,35 +514,49 @@ ${
     });
   }
 
-  if ((L && L.longestStreak.days > 1) || (C && C.signInStreak)) {
-    const s = L?.longestStreak;
+  // Streak: Swamp Club's account-wide streak leads when it beats the run
+  // streak found in the local history, which is only part of the picture.
+  const localStreak = L && L.longestStreak.days > 1 ? L.longestStreak : null;
+  const clubStreak = Math.max(C?.bestStreak ?? 0, C?.signInStreak ?? 0);
+  if (clubStreak > (localStreak?.days ?? 0)) {
     cards.push({
       id: "streak",
       theme: "pink",
       label: "Streak",
-      body: s && s.days > 1
-        ? `<p class="kick">Longest run streak</p>
-<p class="big" data-count="${countAttr(s.days)}">${num(s.days)}</p>
-<p class="unit">days in a row</p>
-<p class="sub">${dayLabel(s.start ?? "")} to ${dayLabel(s.end ?? "")}, across ${
-          num(L?.activeDays)
-        } active days this year.</p>
+      body: `<p class="kick">Your best Swamp Club streak</p>
+<p class="big" data-count="${countAttr(clubStreak)}">${num(clubStreak)}</p>
+<p class="unit">${clubStreak === 1 ? "day" : "days in a row"}</p>
 ${
-          line(
-            "streak",
-            C?.signInStreak
-              ? `Your Swamp Club sign-in streak stands at ${
-                num(C.signInStreak)
-              } days.`
-              : "The swamp noticed.",
-            o,
-          )
-        }`
-        : `<p class="kick">Swamp Club sign-in streak</p>
-<p class="big" data-count="${countAttr(C?.signInStreak ?? 0)}">${
-          num(C?.signInStreak)
-        }</p>
-<p class="unit">days and counting</p>
+        C?.signInStreak && C.signInStreak >= clubStreak
+          ? `<p class="chip">Still going</p>`
+          : ""
+      }
+${
+        localStreak
+          ? `<p class="sub">Longest run streak in ${here}: ${
+            num(localStreak.days)
+          } days, ${dayLabel(localStreak.start)} to ${
+            dayLabel(localStreak.end)
+          }.</p>`
+          : ""
+      }
+${line("streak", "The swamp noticed.", o)}`,
+    });
+  } else if (localStreak) {
+    cards.push({
+      id: "streak",
+      theme: "pink",
+      label: "Streak",
+      body: `<p class="kick">${
+        scoped("Your longest run streak", "Longest run streak")
+      }</p>
+<p class="big" data-count="${countAttr(localStreak.days)}">${
+        num(localStreak.days)
+      }</p>
+<p class="unit">days in a row</p>
+<p class="sub">${dayLabel(localStreak.start)} to ${
+        dayLabel(localStreak.end)
+      }, across ${num(L?.activeDays)} active days this year.</p>
 ${line("streak", "The swamp noticed.", o)}`,
     });
   }
@@ -470,7 +577,9 @@ ${line("streak", "The swamp noticed.", o)}`,
         id: "creators",
         theme: "teal",
         label: "Favorite creators",
-        body: `<p class="kick">The builders you ran most</p>
+        body: `<p class="kick">${
+          scoped("The builders you ran most", "The builders you ran most")
+        }</p>
 <p class="name">${esc(creators[0].name)}</p>
 <p class="chip">${num(creators[0].count)} runs of their types</p>
 ${rankList(creators.slice(1), open, "collective", "runs")}
@@ -493,7 +602,7 @@ ${
       id: "cli",
       theme: "green",
       label: "Commands",
-      body: `<p class="kick">You typed</p>
+      body: `<p class="kick">You and your agents ran</p>
 <p class="big" data-count="${countAttr(C.eventsThisYear ?? C.totalEvents)}">${
         num(C.eventsThisYear ?? C.totalEvents)
       }</p>
@@ -589,7 +698,9 @@ ${
       id: "comeback",
       theme: "teal",
       label: "Comeback",
-      body: `<p class="kick">Comeback of the year</p>
+      body: `<p class="kick">${
+        covered ? "Comeback of the year" : `Comeback of the year, in ${here}`
+      }</p>
 <p class="name">${esc(r.name("workflow", cb.name))}</p>
 <p class="big" data-count="${countAttr(cb.failures)}">${num(cb.failures)}</p>
 <p class="unit">failures in a row</p>
@@ -850,16 +961,27 @@ ${line("persona", d.persona.why, o)}`,
   });
 
   const facts: Array<[string, string]> = [];
-  if (L?.methodRuns) facts.push(["Method runs", num(L.methodRuns)]);
-  if (L?.workflowRuns) facts.push(["Workflow runs", num(L.workflowRuns)]);
+  // These facts also go on the share image, so a local count never appears
+  // there without saying what it covers.
+  const localTag = covered ? "" : `, ${scopeTag}`;
+  if (wide) {
+    facts.push(["Method runs", num(wide)]);
+    if (C?.workflowInvocations) {
+      facts.push(["Workflow runs", num(C.workflowInvocations)]);
+    }
+  } else {
+    if (L?.methodRuns) {
+      facts.push([`Method runs${localTag}`, num(L.methodRuns)]);
+    }
+    if (L?.workflowRuns) {
+      facts.push([`Workflow runs${localTag}`, num(L.workflowRuns)]);
+    }
+  }
   if (C?.eventsThisYear || C?.totalEvents) {
     facts.push(["Commands", num(C.eventsThisYear ?? C.totalEvents)]);
   }
-  if (L?.longestStreak.days) {
-    facts.push(["Best streak", `${num(L.longestStreak.days)} days`]);
-  } else if (C?.signInStreak) {
-    facts.push(["Sign-in streak", `${num(C.signInStreak)} days`]);
-  }
+  const bestStreak = Math.max(clubStreak, localStreak?.days ?? 0);
+  if (bestStreak) facts.push(["Best streak", `${num(bestStreak)} days`]);
   if (C?.extensionsPublished) {
     facts.push(["Extensions", num(C.extensionsPublished)]);
   }
@@ -890,8 +1012,22 @@ ${line("persona", d.persona.why, o)}`,
     }</p>
 <p class="name">${esc(d.persona.name)}</p>
 <div class="panel">
-<div class="tops">${tops("Top behaviors", L?.topBehaviors ?? [], "behavior")}${
-      tops("Top workflows", L?.topWorkflows ?? [], "workflow")
+<div class="tops">${
+      tops(
+        covered
+          ? "Top behaviors"
+          : `Top behaviors, ${repoN > 1 ? `${repoN} repos` : "this repo"}`,
+        L?.topBehaviors ?? [],
+        "behavior",
+      )
+    }${
+      tops(
+        covered
+          ? "Top workflows"
+          : `Top workflows, ${repoN > 1 ? `${repoN} repos` : "this repo"}`,
+        L?.topWorkflows ?? [],
+        "workflow",
+      )
     }${topCmds}</div>
 <dl class="facts">${
       facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`)
@@ -899,7 +1035,18 @@ ${line("persona", d.persona.why, o)}`,
     }</dl>
 </div>
 ${o.closingNote ? `<p class="note">${esc(o.closingNote)}</p>` : ""}
-<p class="foot"><span>Fan-made with @dougschaefer/swamp-wrapped · not an official Swamp Club page</span><button type="button" id="replay">Replay</button></p>`,
+<p class="share"><button type="button" data-save="1080x1920">Save image · tall</button><button type="button" data-save="1920x1080">Save image · wide</button></p>
+<p class="foot"><span>Fan-made with @dougschaefer/swamp-wrapped · not an official Swamp Club page</span><button type="button" id="replay">Replay</button></p>
+<script type="application/json" id="share-data">${
+      jsonForScript({
+        year: d.year,
+        who: who ?? "",
+        tier: C?.tierName ?? "",
+        persona: d.persona.name,
+        tagline: d.persona.tagline,
+        facts,
+      })
+    }</script>`,
   });
 
   return cards;
@@ -919,17 +1066,18 @@ const CSS = `
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%;margin:0}
 body{background:#000;color:#e5e7eb;font:16px/1.5 "Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden;display:grid;place-items:center}
-.deck{position:relative;width:min(100vw,calc(100dvh * .5625),520px);height:min(100dvh,calc(100vw / .5625),924px);overflow:hidden;border:1px solid rgb(255 255 255 / .12);box-shadow:0 0 70px rgb(34 211 238 / .14)}
+.deck{position:relative;width:min(100vw,calc(100vh * .5625),520px);height:min(100vh,calc(100vw / .5625),924px);width:min(100vw,calc(100dvh * .5625),520px);height:min(100dvh,calc(100vw / .5625),924px);overflow:hidden;border:1px solid rgb(255 255 255 / .12);box-shadow:0 0 70px rgb(34 211 238 / .14)}
 .track{display:flex;height:100%;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain}
 .track::-webkit-scrollbar{display:none}
-.card{flex:0 0 100%;height:100%;scroll-snap-align:start;scroll-snap-stop:always;position:relative;overflow:hidden;container-type:size;color:#f3f4f6;padding:clamp(96px,17cqh,132px) clamp(20px,7cqw,34px) clamp(28px,6cqh,48px);display:flex;flex-direction:column;justify-content:center;gap:clamp(6px,1.4cqh,14px);
+.card{flex:0 0 100%;height:100%;scroll-snap-align:start;scroll-snap-stop:always;position:relative;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;container-type:size;color:#f3f4f6;padding:clamp(112px,16vh,150px) clamp(20px,6vw,34px) clamp(28px,5vh,48px);display:flex;flex-direction:column;justify-content:flex-start;gap:clamp(6px,1.4cqh,14px);
 background:radial-gradient(110% 60% at 100% 0%,color-mix(in srgb,var(--accent) 20%,transparent),transparent 62%),radial-gradient(90% 45% at 0% 100%,color-mix(in srgb,var(--alt) 10%,transparent),transparent 70%),linear-gradient(rgb(255 255 255 / .045) 1px,transparent 1px) 0 0/28px 28px,linear-gradient(90deg,rgb(255 255 255 / .045) 1px,transparent 1px) 0 0/28px 28px,#040706}
-.card::after{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;background:repeating-linear-gradient(transparent 0 2px,rgb(0 0 0 / .16) 2px 3px)}
+.card::-webkit-scrollbar{display:none}
+.deck::after{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;background:repeating-linear-gradient(transparent 0 3px,rgb(0 0 0 / .09) 3px 4px)}
 .card>*{position:relative;z-index:1;margin:0}
 .card>.hud{position:absolute;top:clamp(62px,9.5cqh,80px);left:clamp(20px,7cqw,34px);right:clamp(20px,7cqw,34px);display:flex;align-items:center;gap:10px;font:600 12px/1 var(--hud);letter-spacing:.28em;text-transform:uppercase;color:#fff}
 .hud b{color:var(--accent);font-weight:600;letter-spacing:.12em}
 .hud::after{content:"";flex:1;height:1px;background:rgb(255 255 255 / .18)}
-.card>.ghost{position:absolute;right:-3cqw;bottom:-5cqh;z-index:0;font:900 56cqw/1 var(--disp);letter-spacing:-.04em;color:transparent;-webkit-text-stroke:1px color-mix(in srgb,var(--accent) 28%,transparent);pointer-events:none;user-select:none}
+.card>.ghost{position:absolute;right:0;bottom:0;overflow:hidden;height:50cqw;z-index:0;font:900 56cqw/1 var(--disp);letter-spacing:-.04em;color:transparent;-webkit-text-stroke:1px color-mix(in srgb,var(--accent) 28%,transparent);pointer-events:none;user-select:none}
 .kick{font:600 clamp(13px,4cqw,18px)/1.3 var(--hud);letter-spacing:.16em;text-transform:uppercase;color:#d1d5db}
 .mega{font:900 31cqw/.9 var(--disp);color:#fff;letter-spacing:-.02em;text-shadow:0 0 28px color-mix(in srgb,var(--accent) 60%,transparent)}
 .title{font:900 11.5cqw/1 var(--disp);text-transform:uppercase;letter-spacing:.02em}
@@ -997,6 +1145,9 @@ code{font-family:var(--mono);color:#4ade80;background:#08130e;border:1px solid r
 .facts dd{margin:2px 0 0;font:800 clamp(15px,5cqw,24px)/1.1 var(--disp);color:#fff;overflow-wrap:anywhere}
 .note{font-size:clamp(14px,4cqw,17px);color:#f3f4f6;border-left:2px solid var(--alt);padding-left:12px}
 .foot{font:600 10px/1.5 var(--hud);letter-spacing:.16em;text-transform:uppercase;color:#6b7280;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.share{display:flex;gap:8px;flex-wrap:wrap}
+.share button{font:600 11px var(--hud);letter-spacing:.16em;text-transform:uppercase;color:#22d3ee;background:rgb(8 51 68 / .45);border:1px solid #22d3ee;min-height:44px;padding:0 14px;cursor:pointer}
+.share button:hover{color:#fff;border-color:#fff}
 .foot button{font:600 12px var(--hud);letter-spacing:.2em;text-transform:uppercase;color:#4ade80;background:rgb(5 46 22 / .5);border:1px solid #22c55e;min-height:44px;padding:0 18px;cursor:pointer}
 .prog{position:absolute;top:0;left:0;right:0;z-index:3;display:flex;gap:3px;padding:12px 12px 0}
 .prog span{flex:1;height:3px;background:rgb(255 255 255 / .2);overflow:hidden}
@@ -1019,6 +1170,7 @@ code{font-family:var(--mono);color:#4ade80;background:#08130e;border:1px solid r
 @keyframes grow{from{clip-path:inset(100% 0 0 0)}}
 .track{scroll-behavior:smooth}
 }
+@media print{.share{display:none}}
 @media print{body{overflow:visible;display:block;background:#000}.deck{width:100%;height:auto;box-shadow:none;border:0}.track{display:block;overflow:visible}.card{height:100vh;break-after:page;-webkit-print-color-adjust:exact;print-color-adjust:exact}.prog,.ctl{display:none}}
 `;
 
@@ -1040,12 +1192,66 @@ const sync=()=>{bars.forEach((b,i)=>{b.classList.toggle('done',i<cur);b.firstChi
 const onSettle=()=>{const i=Math.round(track.scrollLeft/track.clientWidth);if(i===cur&&cards[i].classList.contains('live'))return;cards[cur].classList.remove('live');cur=i;cards[cur].classList.add('live');document.getElementById('where').textContent='Card '+(cur+1)+' of '+cards.length+': '+cards[cur].getAttribute('aria-label');count(cards[cur]);sync()};
 let st=0;track.addEventListener('scroll',()=>{clearTimeout(st);st=setTimeout(onSettle,90)},{passive:true});
 track.addEventListener('click',e=>{if(e.target.closest('a,button'))return;const r=track.getBoundingClientRect();go(e.clientX-r.left<r.width*.3?cur-1:cur+1)});
-addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();go(cur+1)}else if(e.key==='ArrowLeft'){e.preventDefault();go(cur-1)}else if(e.key==='Home')go(0);else if(e.key==='End')go(cards.length-1)});
+addEventListener('keydown',e=>{if(e.target&&e.target.closest&&e.target.closest('button,a'))return;if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();go(cur+1)}else if(e.key==='ArrowLeft'){e.preventDefault();go(cur-1)}else if(e.key==='Home')go(0);else if(e.key==='End')go(cards.length-1)});
 playBtn.addEventListener('click',()=>{paused=!paused;if(!paused&&cur===cards.length-1)go(0);sync()});
 document.getElementById('prev').addEventListener('click',()=>go(cur-1));
 document.getElementById('next').addEventListener('click',()=>go(cur+1));
 const rp=document.getElementById('replay');if(rp)rp.addEventListener('click',()=>{paused=auto<=0;go(0)});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&!paused){paused=true;sync()}});
+const shareEl=document.getElementById('share-data');
+const drawShare=(W,H)=>{
+const D=JSON.parse(shareEl.textContent);const wide=W>H;
+const cv=document.createElement('canvas');cv.width=W;cv.height=H;const x=cv.getContext('2d');
+const disp='"Orbitron","Chakra Petch",sans-serif',hud='"Chakra Petch",sans-serif';
+x.fillStyle='#040706';x.fillRect(0,0,W,H);
+const glow=(cx,cy,r,c)=>{const g=x.createRadialGradient(cx,cy,0,cx,cy,r);g.addColorStop(0,c);g.addColorStop(1,'rgba(0,0,0,0)');x.fillStyle=g;x.fillRect(0,0,W,H)};
+glow(W,0,Math.max(W,H)*.6,'rgba(34,211,238,.22)');glow(0,H,Math.max(W,H)*.5,'rgba(244,114,182,.12)');
+x.strokeStyle='rgba(255,255,255,.045)';x.lineWidth=1;
+for(let i=0;i<=W;i+=60){x.beginPath();x.moveTo(i+.5,0);x.lineTo(i+.5,H);x.stroke()}
+for(let j=0;j<=H;j+=60){x.beginPath();x.moveTo(0,j+.5);x.lineTo(W,j+.5);x.stroke()}
+const text=(t,px,py,font,size,color,o)=>{o=o||{};let s=size;x.letterSpacing=(o.ls||0)+'px';
+for(;;){x.font=(o.w||600)+' '+s+'px '+font;if(!o.max||x.measureText(t).width<=o.max||s<=14)break;s-=2}
+x.shadowColor=o.glow||'transparent';x.shadowBlur=o.glow?s*.35:0;x.shadowOffsetX=0;x.shadowOffsetY=0;
+if(o.off){x.shadowColor='transparent';x.fillStyle=o.off;x.fillText(t,px+s*.045,py+s*.045)}
+x.fillStyle=color;x.fillText(t,px,py);x.shadowBlur=0;return s};
+x.textBaseline='alphabetic';
+const pad=wide?110:90;const colW=wide?W*.5-pad-40:W-pad*2;let y=wide?190:230;
+text('[ SWAMP WRAPPED '+D.year+' ]',pad,y-90,hud,wide?26:30,'#22d3ee',{ls:8,max:colW});
+const kick=((D.who?'@'+D.who:'')+(D.who&&D.tier?'  ·  ':'')+D.tier).toUpperCase();
+if(kick)text(kick,pad,y,hud,wide?32:38,'#d1d5db',{ls:5,max:colW});
+const ys=wide?210:270;y+=ys*.95;text(String(D.year),pad-6,y,disp,ys,'#fff',{w:900,glow:'rgba(34,211,238,.75)',max:colW});
+const ts=wide?92:118;y+=ts*1.15;text('SWAMP',pad,y,disp,ts,'#2ee6d6',{w:900,off:'#d946ef',max:colW});
+y+=ts*1.02;text('WRAPPED',pad,y,disp,ts,'#b8679f',{w:900,off:'#f472d0',max:colW});
+y+=wide?110:140;text('YOUR SWAMP PERSONA',pad,y,hud,wide?24:28,'#9ca3af',{ls:7});
+y+=wide?78:96;const ps=text(D.persona,pad,y,disp,wide?64:80,'#e879f9',{w:800,glow:'rgba(232,121,249,.5)',max:colW});
+if(D.tagline){y+=ps*.75+10;text(D.tagline,pad,y,hud,wide?26:32,'#d1d5db',{max:colW,w:400})}
+const facts=D.facts.slice(0,8);if(facts.length){
+const px0=wide?W*.5+40:pad,pw=wide?W*.5-pad-40:W-pad*2;
+const rows=Math.ceil(facts.length/2);const rh=wide?170:150;
+const ph=rows*rh+70;const py0=wide?(H-ph)/2:Math.min(y+90,H-ph-150);
+x.fillStyle='rgba(0,0,0,.45)';x.fillRect(px0,py0,pw,ph);x.strokeStyle='rgba(255,255,255,.14)';x.strokeRect(px0+.5,py0+.5,pw,ph);
+x.strokeStyle='#22d3ee';x.lineWidth=4;const b=26;
+x.beginPath();x.moveTo(px0,py0+b);x.lineTo(px0,py0);x.lineTo(px0+b,py0);x.stroke();
+x.beginPath();x.moveTo(px0+pw-b,py0+ph);x.lineTo(px0+pw,py0+ph);x.lineTo(px0+pw,py0+ph-b);x.stroke();
+facts.forEach((f,i)=>{const cx=px0+44+(i%2)*(pw/2-10),cy=py0+78+Math.floor(i/2)*rh;
+text(String(f[0]).toUpperCase(),cx,cy,hud,wide?22:24,'#9ca3af',{ls:5,max:pw/2-70});
+text(String(f[1]),cx,cy+(wide?64:60),disp,wide?52:50,'#fff',{w:800,max:pw/2-70})})}
+text('MADE WITH @DOUGSCHAEFER/SWAMP-WRAPPED  ·  FAN-MADE, NOT AN OFFICIAL SWAMP CLUB PAGE',pad,H-(wide?60:80),hud,wide?18:20,'#6b7280',{ls:3,max:W-pad*2});
+return cv};
+const saveShare=async btn=>{
+if(btn.disabled)return;btn.disabled=true;const label=btn.textContent;
+try{await saveImage(btn)}catch(e){btn.textContent='Could not save';setTimeout(()=>{btn.textContent=label},2500)}
+btn.disabled=false};
+const saveImage=async btn=>{
+const wh=btn.dataset.save.split('x').map(Number);
+try{await document.fonts.load('900 40px Orbitron');await document.fonts.load('600 20px "Chakra Petch"')}catch(e){}
+const cv=drawShare(wh[0],wh[1]);
+const blob=await new Promise(r=>cv.toBlob(r,'image/png'));if(!blob)throw new Error('no image');
+const name='swamp-wrapped-'+JSON.parse(shareEl.textContent).year+'-'+(wh[0]>wh[1]?'wide':'tall')+'.png';
+const file=new File([blob],name,{type:'image/png'});
+if(matchMedia('(pointer:coarse)').matches&&navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file]});return}catch(e){if(e&&e.name==='AbortError')return}}
+const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000)};
+if(shareEl)for(const b of document.querySelectorAll('[data-save]'))b.addEventListener('click',()=>saveShare(b));
 const ro=new ResizeObserver(()=>{track.scrollLeft=cur*track.clientWidth});ro.observe(track);
 const deep=cards.findIndex(c=>'#'+c.id===location.hash);if(deep>0){cur=deep;track.style.scrollBehavior='auto';track.scrollLeft=deep*track.clientWidth;requestAnimationFrame(()=>{track.scrollLeft=deep*track.clientWidth;track.style.scrollBehavior=''})}
 cards[cur].classList.add('live');document.getElementById('where').textContent='Card '+(cur+1)+' of '+cards.length;count(cards[cur]);sync();

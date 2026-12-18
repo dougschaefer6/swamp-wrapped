@@ -1,0 +1,82 @@
+{
+  "extension": "@dougschaefer/swamp-wrapped",
+  "version": "2026.12.17.2",
+  "reviewedAt": "2026-12-18T02:31:52Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "No secrets; public GETs only; share data and the canvas image carry no tokens; email never stored."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Entry and completion logs; failed repositories logged with the reason; skipped workspaces counted."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "collect throws only when every repository and the profile fail; one failed source or repository goes to notes; the save-image flow reports failure on the button."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "36 tests, including a fake-binary collect (multi-repo merge, shared-run de-dup, failed repo, repoCount), upgradeAttributes, account-wide math edge cases, share-data escaping and scope label. The card CSS and image export were checked in a real browser, not by automated test."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Read-only and re-runnable; runs de-duplicated by id/runId, repositories by real path; repo order fixed by workspace order."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "workspace list folder field, history id/runId and workspace import confirmed against the CLI; profile scalars type-checked and dates validated. Same-named behaviors and workflows merge in top lists across repositories by design; the comeback is keyed per repository."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Repositories read four at a time with timeouts; object URLs revoked; save buttons guarded against double clicks."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "Descriptions, README, workflow and skill all say every registered workspace is read and that names are stored in the primary repository's data; leak scan clean; fixtures use neutral paths and fictional names."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "coverage and repoCount match what is written; share floored and clamped; new global arguments typed with defaults."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "Unchanged: stats and page keep lifetime infinite, garbageCollection 10."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "Read-only collector and renderer."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "No mutating external operations; outputPath is validated before any write."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "wrapped-<year> and swamp-wrapped-<year>, unchanged."
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "Accepted and disclosed: by default collect reads run history from every registered workspace on the machine and stores the merged totals and top names in the primary repository's data (allWorkspaces=false turns it off). The persona line is still derived from local history without a scope label."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "2026.12.17.2 with a tested upgrades entry adding allWorkspaces and extraRepoDirs."
+    }
+  ]
+}

@@ -5,10 +5,12 @@ import {
   aggregateLocal,
   type ClubProfile,
   type ClubStats,
+  localizer,
   type LocalStats,
   type LocateAnswer,
   type MethodRun,
   pickPersona,
+  SELF,
   type Standing,
   standingFrom,
   type WorkflowRun,
@@ -22,6 +24,12 @@ const GlobalArgsSchema = z.object({
   ),
   repoDir: z.string().optional().describe(
     "Repository whose run history is summarized. Defaults to the repository running the method",
+  ),
+  allWorkspaces: z.boolean().default(true).describe(
+    "Also read the run history of every repository registered on this machine (swamp workspace list), so the deck covers all your repositories instead of one. Repositories in temporary folders are skipped",
+  ),
+  extraRepoDirs: z.array(z.string().min(1)).default([]).describe(
+    "More swamp repositories whose run history is added in, for people who work across several. Run history is kept per repository, so one repository shows only part of a year",
   ),
   swampBinary: z.string().optional().describe(
     "Path to the swamp CLI used to read run history. Defaults to the running swamp, then `swamp` on PATH",
@@ -41,6 +49,16 @@ const StatsSchema = z.object({
   generatedAt: z.string(),
   timeZone: z.string(),
   username: z.string().nullable(),
+  repoCount: z.number().int().default(1).describe(
+    "How many repositories the local run history was read from",
+  ),
+  coverage: z.object({
+    localMethodRuns: z.number(),
+    accountMethodRuns: z.number(),
+    share: z.number(),
+  }).nullable().default(null).describe(
+    "How much of the account-wide method-run count the local history read explains (share is 0 to 1). A low share means more repositories exist than were read. Null when the profile has no account-wide count for the year",
+  ),
   local: z.record(z.string(), z.unknown()).nullable().describe(
     "Aggregated method and workflow runs for the year, or null when skipped",
   ),
@@ -218,6 +236,37 @@ export async function safeOutputPath(
   return out;
 }
 
+/** A registered workspace, as `swamp workspace list --json` reports it. */
+export interface Workspace {
+  path?: string;
+  folder?: string;
+}
+
+/** Folders that hold throwaway repositories: the system temp directories. */
+const TEMP_DIR =
+  /^(\/private)?\/(tmp|var\/tmp|var\/folders)\/|\\AppData\\Local\\Temp\\/i;
+
+/**
+ * The repositories to read, in order and without repeats: the primary one,
+ * then registered workspaces whose folder still exists and is not under a
+ * temp directory, then any named by hand.
+ */
+export function pickRepos(
+  primary: string,
+  workspaces: Workspace[],
+  extras: string[],
+): string[] {
+  const out = [primary];
+  const add = (p: string | undefined) => {
+    if (p && !out.includes(p)) out.push(p);
+  };
+  for (const w of workspaces) {
+    if (w.folder === "ok" && w.path && !TEMP_DIR.test(w.path)) add(w.path);
+  }
+  for (const e of extras) add(e);
+  return out;
+}
+
 /** GET a public JSON document from Swamp Club. */
 async function clubGet<T>(
   clubUrl: string,
@@ -281,7 +330,8 @@ async function fetchStanding(
  * `@dougschaefer/swamp-wrapped` — a year in review for a swamp user, as a
  * deck of story cards in Swamp Club's neon style.
  *
- * `collect` reads the repository's method and workflow run history through
+ * `collect` reads method and workflow run history, from this repository and
+ * by default every other repository registered on the machine, through
  * the swamp CLI and the person's public Swamp Club profile, and stores one
  * aggregated `stats` record per year. `render` turns that record into a
  * self-contained HTML story deck stored as the `page` file. Nothing is sent
@@ -290,7 +340,19 @@ async function fetchStanding(
  */
 export const model = {
   type: "@dougschaefer/swamp-wrapped",
-  version: "2026.12.17.1",
+  version: "2026.12.17.2",
+  upgrades: [
+    {
+      toVersion: "2026.12.17.2",
+      description:
+        "Add allWorkspaces (read every registered repository, on by default) and extraRepoDirs (more repositories by path, empty by default)",
+      upgradeAttributes: (old: Record<string, unknown>) => ({
+        ...old,
+        allWorkspaces: old.allWorkspaces ?? true,
+        extraRepoDirs: old.extraRepoDirs ?? [],
+      }),
+    },
+  ],
   globalArguments: GlobalArgsSchema,
   resources: {
     stats: {
@@ -312,7 +374,7 @@ export const model = {
   methods: {
     collect: {
       description:
-        "Gather one year of swamp activity: method and workflow run history from the repository (via the swamp CLI), counts of behaviors, workflows, extensions and vaults, and the public Swamp Club profile for the signed-in user; store the aggregates as stats",
+        "Gather one year of swamp activity: method and workflow run history from this repository and, by default, every other repository registered on the machine (via the swamp CLI), counts of behaviors, workflows, extensions and vaults, and the public Swamp Club profile for the signed-in user; store the aggregates as stats",
       arguments: z.object({
         year: z.number().int().min(0).max(2100).optional().describe(
           "Calendar year to wrap. Omit it, or pass 0, for the current year",
@@ -321,7 +383,7 @@ export const model = {
           "Swamp Club username. Defaults to the signed-in user from `swamp auth whoami`",
         ),
         includeLocal: z.boolean().default(true).describe(
-          "Read this repository's run history",
+          "Read local run history: this repository's, and with allWorkspaces every other repository registered on this machine",
         ),
         includeClub: z.boolean().default(true).describe(
           "Read the public Swamp Club profile",
@@ -400,24 +462,109 @@ export const model = {
 
         let local: LocalStats | null = null;
         let inventory: Inventory | null = null;
+        let reposRead = 0;
         if (includeLocal) {
           try {
-            const [methods, workflows] = await Promise.all([
-              swampJson(
-                bin,
-                ["behavior", "history", "search"],
-                repo,
-                g.timeoutMs,
-              ),
-              swampJson(
-                bin,
-                ["workflow", "history", "search"],
-                repo,
-                g.timeoutMs,
-              ),
-            ]);
-            const m = results<MethodRun>(methods);
-            const w = results<WorkflowRun>(workflows);
+            // Which repositories: this one, every registered workspace, and
+            // any named by hand. The same one named two ways is read once.
+            let workspaces: Workspace[] = [];
+            if (g.allWorkspaces ?? true) {
+              try {
+                const listed = await swampJson(
+                  bin,
+                  ["workspace", "list"],
+                  null,
+                  g.timeoutMs,
+                ) as { workspaces?: Workspace[] };
+                workspaces = Array.isArray(listed?.workspaces)
+                  ? listed.workspaces
+                  : [];
+              } catch (e) {
+                warn(
+                  `Registered workspaces could not be listed, so only this repository and any in extraRepoDirs were read: ${
+                    (e as Error).message
+                  }`,
+                );
+              }
+            }
+            const repos: string[] = [];
+            for (
+              const dir of pickRepos(repo, workspaces, g.extraRepoDirs ?? [])
+            ) {
+              const real = await Deno.realPath(dir).catch(() => dir);
+              if (!repos.includes(real)) repos.push(real);
+            }
+            const m: MethodRun[] = [];
+            const w: WorkflowRun[] = [];
+            const failed: string[] = [];
+            const at = localizer(tz);
+            const inYear = (iso: string | undefined) => {
+              try {
+                return !!iso && at(iso).year === year;
+              } catch {
+                return false;
+              }
+            };
+            const readRepo = async (dir: string, index: number) => {
+              try {
+                const [methods, workflows] = await Promise.all([
+                  swampJson(
+                    bin,
+                    ["behavior", "history", "search"],
+                    dir,
+                    g.timeoutMs,
+                  ),
+                  swampJson(
+                    bin,
+                    ["workflow", "history", "search"],
+                    dir,
+                    g.timeoutMs,
+                  ),
+                ]);
+                const mr = results<MethodRun>(methods);
+                const wr = results<WorkflowRun>(workflows);
+                for (const r of mr) m.push(r);
+                for (const r of wr) w.push({ ...r, repo: index });
+                // A repository counts once it holds a run of its own in the
+                // year.
+                if (
+                  mr.some((r) => r.type !== SELF && inYear(r.startedAt)) ||
+                  wr.some((r) => r.workflowName !== SELF && inYear(r.startedAt))
+                ) reposRead++;
+              } catch (e) {
+                failed.push(`${dir} (${(e as Error).message})`);
+              }
+            };
+            // Workspace order, so ties in the top lists fall the same way on
+            // every run; four at a time.
+            for (let i = 0; i < repos.length; i += 4) {
+              await Promise.all(
+                repos.slice(i, i + 4).map((dir, j) => readRepo(dir, i + j)),
+              );
+            }
+            if (failed.length === repos.length) {
+              throw new Error(failed.join("; "));
+            }
+            if (failed.length) {
+              warn(
+                `Run history unavailable for ${failed.length} repositor${
+                  failed.length === 1 ? "y" : "ies"
+                }: ${failed.join("; ")}`,
+              );
+            }
+            const skipped = workspaces.filter((x) =>
+              !(x.path && pickRepos(repo, [x], []).includes(x.path))
+            ).length;
+            if (skipped) {
+              context.logger.info(
+                "Skipped {skipped} registered workspaces (temporary folders or missing)",
+                { skipped },
+              );
+            }
+            context.logger.info(
+              "Read run history from {n} repositories, {used} with runs",
+              { n: repos.length - failed.length, used: reposRead },
+            );
             local = aggregateLocal(m, w, year, tz);
             context.logger.info(
               "Read {m} method runs and {w} workflow runs; {my} and {wy} fall in {year}",
@@ -482,6 +629,28 @@ export const model = {
           }
         }
 
+        // What share of the account's method runs the local history explains.
+        // Floored, so a stored 0.8 always means the cards read as the year.
+        const coverage = local && club?.methodInvocations &&
+            club.allTimeIsThisYear
+          ? {
+            localMethodRuns: local.methodRuns,
+            accountMethodRuns: club.methodInvocations,
+            share: Math.min(
+              1,
+              Math.floor((local.methodRuns / club.methodInvocations) * 100) /
+                100,
+            ),
+          }
+          : null;
+        if (coverage && coverage.share < 0.8) {
+          warn(
+            `Local run history holds ${coverage.localMethodRuns} method runs, ${
+              Math.round(coverage.share * 100)
+            }% of the ${coverage.accountMethodRuns} the Swamp Club profile counts across every repository and machine, so the local cards are labeled with their scope. Repositories on other machines never appear in local history; ones on this machine that are not registered workspaces can be added with swamp workspace import or extraRepoDirs`,
+          );
+        }
+
         if (!local && !club) {
           throw new Error(
             `Nothing to wrap for ${year}: ${
@@ -496,6 +665,8 @@ export const model = {
           timeZone: tz,
           username,
           local,
+          repoCount: Math.max(1, reposRead),
+          coverage,
           inventory,
           club,
           ownCollectives,

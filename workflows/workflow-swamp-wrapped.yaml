@@ -2,7 +2,8 @@ id: 10fe5081-b461-46cb-86f0-b45348ea569d
 name: "@dougschaefer/swamp-wrapped"
 description: >-
   Build a Swamp Wrapped year in review: collect a year of method and workflow
-  runs from this repository plus the signed-in user's public Swamp Club
+  runs from this repository and every other repository registered on
+  this machine, plus the signed-in user's public Swamp Club
   profile, then render it as a self-contained HTML story deck and write it to
   outputPath. Needs a behavior of type @dougschaefer/swamp-wrapped (create it
   once with `swamp behavior create @dougschaefer/swamp-wrapped swamp-wrapped`).
@@ -22,7 +23,7 @@ inputs:
     includeLocal:
       type: boolean
       default: true
-      description: Read this repository's method and workflow run history.
+      description: Read local method and workflow run history (this repository and every registered workspace).
     includeClub:
       type: boolean
       default: true

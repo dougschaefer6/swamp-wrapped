@@ -3,10 +3,10 @@
 Your year in [swamp](https://github.com/swamp-club/swamp), told as a deck of
 neon full-screen story cards in the look of Swamp Club, with the black HUD grid,
 blocky display numbers and bracketed panels you know from the site. It reads
-your repository's method and workflow run history along with your public Swamp
-Club profile and leaderboard standing, and turns them into one self-contained
-HTML page that opens in any browser and makes no network requests of its own.
-The deck covers:
+method and workflow run history from your swamp repositories along with your
+public Swamp Club profile and leaderboard standing, and turns them into one
+self-contained HTML page that opens in any browser and makes no network requests
+of its own. The deck covers:
 
 - how many methods and workflows you ran, how often they succeeded, and how many
   hours of work swamp did for you
@@ -29,7 +29,9 @@ The deck covers:
 - the workflow that failed the most times in a row before it finally ran clean
 - a swamp persona that fits the year, such as The Night Heron, The Reed Smith or
   The Lantern Bearer
-- a closing summary card made for a screenshot
+- a closing summary card with two "Save image" buttons, tall for a phone and
+  wide for a desktop, that draw a share picture with no behavior or workflow
+  names on it
 
 The numbers are only half of it. An agent can read the stored year and write
 personal narration for any card, and the bundled `swamp-wrapped` skill walks it
@@ -65,12 +67,37 @@ the rivals card.
 Anyone with swamp gets a deck, and how full it is depends on what can be read.
 Signed in to Swamp Club, `collect` wraps your own profile and your own run
 history. With `username` set to someone else, it wraps that public profile and
-leaves this repository's run history out, because those runs belong to whoever
-is signed in here and mixing them into another person's deck would put your
-behavior and workflow names under their name. If you are not signed in at all,
-`username` is taken at your word and local history is included. In a repository
-with no run history the local cards are simply left out, and a brand-new member
-still gets a short, sensible deck from the profile alone.
+leaves local run history out, because those runs belong to whoever is signed in
+here and mixing them into another person's deck would put your behavior and
+workflow names under their name. If you are not signed in at all, `username` is
+taken at your word and local history is included. In a repository with no run
+history the local cards are simply left out, and a brand-new member still gets a
+short, sensible deck from the profile alone.
+
+## Account-wide first
+
+swamp keeps run history per repository, while your Swamp Club profile counts
+commands from every repository and machine you use. Most people expect their
+whole year, so the account-wide figures lead: the headline run count, the
+busiest month and the streak come from your profile whenever it has them. The
+cards that need run-level detail (top type, top behaviors, top workflows, peak
+hour, favorite creators and the comeback) can only come from local history, so
+`collect` reads every repository registered on the machine, the ones
+`swamp workspace list` shows, and merges them, counting a run that appears in
+two of them once. Repositories in temporary folders are skipped. Be aware of
+what that means: behavior and workflow names from every registered repository
+can appear in the deck, and the totals and top names are stored in the data of
+the repository you run it from. Set `allWorkspaces` to `false` to read only that
+one.
+
+The account-wide count then works as a yardstick for the local search. The
+stored year records, as `coverage`, what share of the account's method runs the
+local history explains. At 80% or more the local cards are your year and read
+that way. Below that they are labeled with their scope ("in this repo", "in your
+3 repos on this machine"), `notes` says so, and the bundled skill has the agent
+look for swamp repositories that are not registered yet and offer to add them.
+Repositories on other machines never appear in local history, so for someone who
+runs swamp in several places the label stays, and that is the honest answer.
 
 ## Setup
 
@@ -82,6 +109,8 @@ each run lands on.
 | --------------- | ------------------------ | ------------------------------------------------------------- |
 | `clubUrl`       | `https://swamp-club.com` | Swamp Club site whose public profile and leaderboard are read |
 | `repoDir`       | the running repository   | Repository whose run history is summarized                    |
+| `allWorkspaces` | `true`                   | Read every repository registered on this machine              |
+| `extraRepoDirs` | `[]`                     | More swamp repositories to read, by path                      |
 | `swampBinary`   | the running swamp        | swamp CLI used to read history, then `swamp` on `PATH`        |
 | `timeZone`      | the machine's zone       | IANA zone for days and hours, e.g. `America/New_York`         |
 | `timeoutMs`     | `120000`                 | Timeout for each CLI call and each Swamp Club request         |
@@ -130,6 +159,14 @@ swamp behavior run swamp-wrapped render \
 
 ### Sharing it
 
+The quickest way to share is the pair of "Save image" buttons on the last card.
+They draw a 1080 by 1920 or 1920 by 1080 picture in the browser, from your
+persona, tier and headline numbers only, and either download it or, on a phone,
+hand it to the share sheet. Nothing is uploaded, and no behavior or workflow
+name is ever on it.
+
+Sharing the whole page takes a little more care.
+
 Behavior and workflow names often carry client or project names, so render with
 `redactNames=true` before you post a page anywhere. Behaviors, workflows and
 methods become "behavior 1", "workflow 2" and so on, while behavior types,
@@ -163,10 +200,16 @@ Each figure comes from one of two places, local run history or your Swamp Club
 profile, and the two have different limits that are worth knowing before you
 quote a number.
 
-- Run counts, durations, hours and days come from local run history, so they
-  cover only what this repository still holds. If history has been pruned, the
-  first card says "Since <date> you ran" instead of "This year you ran".
-  swamp-wrapped's own runs are left out.
+- The headline method and workflow counts are runs started from the CLI on every
+  repository and machine, as Swamp Club counts them, when that figure is larger
+  than local history and your account's first activity falls in the wrapped
+  year. Runs that a workflow starts as its steps are not CLI commands, and the
+  profile figure counts every start, failed ones included, so the two measure
+  slightly different things.
+- Success rates, durations, hours and the top lists come from local run history,
+  so they cover only what the repositories read still hold. If history has been
+  pruned, the first card says "Since <date> you ran" instead of "This year you
+  ran". swamp-wrapped's own runs are left out.
 - Command counts, active days, streaks, points, badges and extension pulls come
   from your public Swamp Club profile. Year-scoped points and events are the
   difference between the year's last daily score entry and the last one before
